@@ -19,6 +19,9 @@ if (!argv.includes("--fixture-only")) {
 }
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), "ultrathinking-smoke-"));
+let dispose;
+let controller;
+try {
 const pluginDirectory = path.join(temp, "plugins", "ultrathinking", "dist");
 const learningData = path.join(temp, "plugins", "learning-path", "data");
 const pluginData = path.join(temp, "plugins", "ultrathinking", "data");
@@ -34,16 +37,15 @@ const paths = path.join(learningData, "paths");
 fs.mkdirSync(paths, { recursive: true });
 fs.writeFileSync(path.join(paths, `${pathId}.json`), JSON.stringify({ schemaVersion: 1, revision: 1, path: fixture.path }));
 const operations = new Map();
-const controller = new AbortController();
+controller = new AbortController();
 const context = { directory: pluginDirectory, dataDirectory: pluginData, signal: controller.signal, handle(name, handler) { operations.set(name, handler); return () => operations.delete(name); } };
 const call = (name, input) => operations.get(name)(input);
-let dispose;
 const fields = { objective: "Synthetic objective", method: "retrieval", attemptStatus: "not_started", evidence: "Synthetic evidence", feedbackSource: "self", reflection: "" };
-try {
   fs.mkdirSync(pluginDirectory, { recursive: true });
   dispose = activate(context);
   const diagnostics = call(DIAGNOSTICS_OPERATION);
-  assert.equal(diagnostics.status, "ready"); assert.equal(diagnostics.apiVersion, 1); assert.equal(diagnostics.pathCount, 1);
+  assert.deepEqual(diagnostics.capabilities, ["paths", "structure", "workspace", "errors", "pivots"]);
+  assert.equal(diagnostics.pathCount, 1);
   assert.equal(call(BROWSER_OPERATION, { kind: "paths", offset: 0 }).status, "list");
   const detail = call(BROWSER_OPERATION, { kind: "node", pathId, moduleId, nodeId: node.id });
   assert.equal(detail.status, "node"); assert.equal(detail.node.progression, "in_progress");
@@ -56,8 +58,14 @@ try {
   dispose(); dispose = activate(context); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "plan");
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
   const offline = call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }); assert.equal(offline.status, "plan");
+  const offlineUpdated = call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: offline.plan.revision, fields: { ...updatedFields, reflection: "Edited offline" } });
+  assert.equal(offlineUpdated.status, "plan");
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
   console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer"] }, null, 2));
-} finally { controller.abort(); dispose?.(); fs.rmSync(temp, { recursive: true, force: true }); }
+} finally {
+  try { controller.abort(); } finally {
+    try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  }
+}
