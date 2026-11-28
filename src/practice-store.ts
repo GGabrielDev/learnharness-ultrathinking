@@ -2,22 +2,12 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PLAN_PAGE_SIZE, PLAN_SCHEMA_VERSION, isPlanId, readPlanRecord } from "./practice.ts";
+import { isDirectory, readVersionedRecord, writeAtomicRecord } from "./record-files.ts";
 import type { PlanFields, PlanListEntry, PlanResult, PlanUnit, PracticePlan } from "./practice.ts";
 
 type ReadResult = Extract<PlanResult, { status: "plan" }> | { readonly status: "corrupt" | "incompatible" | "not_found" | "unavailable" };
 
 const MAX_RECORD_BYTES = 24 * 1024;
-
-function errno(error: unknown): string | undefined {
-  return (error as NodeJS.ErrnoException | null)?.code;
-}
-
-function isDirectory(directory: string): boolean {
-  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Unsafe practice plan directory.");
-  return true;
-}
 
 /** Access only the host-granted data directory. No migrations, settings or ability to relocate it via RPC. */
 export function openPracticeStore(dataDirectory: string) {
@@ -29,61 +19,14 @@ export function openPracticeStore(dataDirectory: string) {
   const exists = () => isDirectory(dataDirectory) && isDirectory(plans);
 
   function read(id: string): ReadResult {
-    try {
-      const target = filename(id);
-      const entry = fs.lstatSync(target, { throwIfNoEntry: false });
-      if (!entry) return { status: "not_found" };
-      if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return { status: "corrupt" };
-      const fd = fs.openSync(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-      let bytes: Buffer;
-      try {
-        if (!fs.fstatSync(fd).isFile()) return { status: "corrupt" };
-        bytes = Buffer.alloc(MAX_RECORD_BYTES + 1);
-        let length = 0;
-        while (length < bytes.length) {
-          const count = fs.readSync(fd, bytes, length, bytes.length - length, null);
-          if (!count) break;
-          length += count;
-        }
-        if (length > MAX_RECORD_BYTES) return { status: "corrupt" };
-        bytes = bytes.subarray(0, length);
-      } finally {
-        fs.closeSync(fd);
-      }
-      let raw: unknown;
-      try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
-      catch { return { status: "corrupt" }; }
-      if (typeof raw === "object" && raw !== null && "schemaVersion" in raw
-        && typeof raw.schemaVersion === "number" && Number.isSafeInteger(raw.schemaVersion)
-        && raw.schemaVersion > PLAN_SCHEMA_VERSION) return { status: "incompatible" };
-      const plan = readPlanRecord(raw, id);
-      return plan ? { status: "plan", plan } : { status: "corrupt" };
-    } catch (error) {
-      if (errno(error) === "ENOENT") return { status: "not_found" };
-      if (errno(error) === "ELOOP") return { status: "corrupt" };
-      return { status: "unavailable" };
-    }
+    const result = readVersionedRecord(filename(id), MAX_RECORD_BYTES, PLAN_SCHEMA_VERSION, (raw) => readPlanRecord(raw, id));
+    return result.status === "record" ? { status: "plan", plan: result.record } : result;
   }
 
   function persist(plan: PracticePlan, create: boolean): void {
     const bytes = Buffer.from(`${JSON.stringify(plan, null, 2)}\n`);
     if (!readPlanRecord(plan, plan.id) || bytes.length > MAX_RECORD_BYTES) throw new Error("Invalid practice plan record.");
-    const target = filename(plan.id);
-    const temporary = path.join(plans, `.${randomUUID()}.tmp`);
-    const fd = fs.openSync(temporary, "wx", 0o600);
-    try {
-      try {
-        fs.writeFileSync(fd, bytes);
-        fs.fsyncSync(fd);
-      } finally {
-        fs.closeSync(fd);
-      }
-      // New IDs never overwrite any existing file, even in case of a collision.
-      if (create) fs.linkSync(temporary, target);
-      else fs.renameSync(temporary, target);
-    } finally {
-      fs.rmSync(temporary, { force: true });
-    }
+    writeAtomicRecord(filename(plan.id), bytes, create);
   }
 
   return {

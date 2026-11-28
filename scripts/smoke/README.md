@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M2 backend smoke test:
+Run the deterministic M0–M3 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -16,6 +16,9 @@ and the checked-in synthetic Velora fixture. It asserts:
   and linked synthetic session metadata.
 - M2 plans: create, edit, stale-revision conflict, restart reload, Learning Path
   removal/offline edit, corrupt-record refusal, and newer-schema refusal.
+- M3 attempts: source-linked prompts, no feedback before a complete submission,
+  recovery of a pending attempt after reactivation and Learning Path removal,
+  and persisted answers, self-check feedback, and evidence after submission.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass

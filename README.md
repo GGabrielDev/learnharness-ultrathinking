@@ -2,7 +2,7 @@
 
 Ultrathinking is a LearnHarness companion for deliberate practice around an
 existing Learning Path. Browse the curriculum read-only, then create and edit
-manual practice plans in Ultrathinking. The browser uses the documented [Learning Path Companion
+manual practice plans and run retrieval drills in Ultrathinking. The browser uses the documented [Learning Path Companion
 API v1](https://github.com/kerr-mwv/learning-path-plugin/blob/v1.0.0/docs/companion-api.md).
 
 ## Build and check
@@ -15,6 +15,7 @@ npm ci
 npm run build
 npm run typecheck
 npm test
+npm run smoke:fixture
 ```
 
 See [THIRD-PARTY.md](THIRD-PARTY.md) for provenance and licensing.
@@ -75,7 +76,32 @@ record is schema-versioned and replaced atomically; invalid and newer records
 are reported, not migrated or rewritten. Concurrent edits from the same backend
 are checked against the revision the editor read. Keep `data/` when updating.
 
+## Retrieval and drills
+
+From a saved practice plan, choose **Free recall**, **Self-explanation**,
+**Compare and contrast**, or **Unlabelled transfer**, then pick one to three
+prompts and click **Generate prompts**. Prompts use local deterministic
+scaffolds for the selected unit, not AI; the transfer scaffold asks you to
+supply a new case without naming the target concept in the question. Repeat
+generation with the same inputs yields the same prompts in a new attempt.
+
+Fill in every response and note what you produced or checked. **Submit attempt
+and show self-check** saves the responses and evidence and reveals a guide for
+checking your own work. The guide does not grade your answers or establish
+mastery. Submitting does not change the manual plan status or Learning Path.
+
+**View saved attempts** opens pending and submitted work. Prompts are saved
+when generated; unsent answer text is not saved. Starting a new attempt
+rechecks the plan revision and current Learning Path unit. You can reopen or
+submit a saved attempt even if that unit or the provider becomes unavailable.
+
+Up to 100 attempts per plan are stored atomically in Ultrathinking's own
+`data/attempts/<planId>/<attemptId>.json`, with path/unit IDs and a source-anchor
+snapshot. There are no model calls, background jobs, schedules, or writes to
+Learning Path or native sessions. See the [fixture smoke harness](scripts/smoke/README.md)
+for the M0–M3 checks and live-verification limits.
+
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Generated prompts, individual attempt records,
-and automated feedback are not part of this build.
+See [ROADMAP.md](ROADMAP.md). Model-generated variants, interleaved sets across
+units, and AI feedback are not part of this build.

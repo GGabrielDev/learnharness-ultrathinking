@@ -1,4 +1,5 @@
 import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api";
+import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
@@ -197,19 +198,20 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
       }
       status.textContent = "Practice plan loaded.";
       const plan = result.plan;
-      let planRevision = plan.revision;
+      let currentPlan = plan;
       const form = planEditor(document, {
         initial: plan,
         submitLabel: "Save changes",
         live: () => live() && editor.contains(form),
-        save: (fields) => call({ kind: "update", id, revision: planRevision, fields }),
+        save: (fields) => call({ kind: "update", id, revision: currentPlan.revision, fields }),
         saved(saved) {
-          planRevision = saved.revision;
+          currentPlan = saved;
           open.textContent = `${saved.objective} — ${saved.unitTitle} (${labels[saved.attemptStatus]})`;
         },
       });
+      const attempts = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(attempts) });
       editor.append(element(document, "h3", plan.unitTitle),
-        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form);
+        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts);
     }
 
     void loadList(0);

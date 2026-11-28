@@ -1,4 +1,7 @@
 import type { PluginBackendContext } from "learnharness-plugin-api";
+import { ATTEMPT_OPERATION, readAttemptRequest } from "./attempt.ts";
+import type { AttemptResult } from "./attempt.ts";
+import { openAttemptStore } from "./attempt-store.ts";
 import { BROWSER_OPERATION } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { DIAGNOSTICS_OPERATION } from "./diagnostics.ts";
@@ -62,7 +65,32 @@ export function activate(ctx: PluginBackendContext): () => void {
       return { status: "unavailable" };
     }
   });
+  const attempts = openAttemptStore(ctx.dataDirectory);
+  const disposeAttempts = ctx.handle(ATTEMPT_OPERATION, (input): AttemptResult => {
+    if (ctx.signal.aborted) throw new Error("Ultrathinking is no longer active.");
+    const request = readAttemptRequest(input);
+    if (!request) return { status: "invalid" };
+    try {
+      switch (request.kind) {
+        case "list": return attempts.list(request.planId);
+        case "get": return attempts.get(request.planId, request.id);
+        case "submit": return attempts.submit(request.planId, request.id, request.answers, request.evidence);
+        case "generate": {
+          const result = practice.get(request.planId);
+          if (result.status !== "plan") return { status: result.status === "list" ? "unavailable" : result.status };
+          if (result.plan.revision !== request.revision) return { status: "conflict" };
+          const unit = provider.attemptUnit(result.plan.pathId, result.plan.nodeId);
+          return unit.status === "unit"
+            ? attempts.generate(result.plan, unit.sourceAnchor, unit.title, request.format, request.count)
+            : { status: unit.status };
+        }
+      }
+    } catch {
+      return { status: "unavailable" };
+    }
+  });
   return () => {
+    disposeAttempts();
     disposePractice();
     disposeBrowser();
     disposeDiagnostics();
