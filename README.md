@@ -1,8 +1,8 @@
 # LearnHarness Ultrathinking
 
 Ultrathinking is a LearnHarness companion for deliberate practice around an
-existing Learning Path. This first milestone is a **read-only compatibility
-check**, not a practice interface. It uses the documented [Learning Path Companion
+existing Learning Path. This build has a **read-only path and unit browser**
+and a compatibility check; it is not a practice interface. It uses the documented [Learning Path Companion
 API v1](https://github.com/kerr-mwv/learning-path-plugin/blob/v1.0.0/docs/companion-api.md).
 
 ## Build and check
@@ -19,7 +19,7 @@ npm test
 
 See [THIRD-PARTY.md](THIRD-PARTY.md) for provenance and licensing.
 
-## Install and try the diagnostics
+## Install and browse
 
 1. Install LearnHarness **0.7.0 or newer** and Learning Path **1.0.0**.
 2. In LearnHarness's **Settings → Community plugins**, locate the plugins
@@ -28,19 +28,36 @@ See [THIRD-PARTY.md](THIRD-PARTY.md) for provenance and licensing.
    `<plugins-directory>/learning-path/`. Preserve any sibling `data/` if updating.
 3. Refresh and enable **Ultrathinking**, then open it from the sidebar. Restart
    LearnHarness when replacing already-loaded code.
-4. The view shows the Companion API version, capabilities, and saved path
-   count. If no paths are found, create one in Learning Path, then select
-   **Check Learning Path**. An incompatible schema or invalid path record is
-   reported without changing or exposing the record.
+4. Select a saved Learning Path, then a module and unit. The browser shows
+   the unit goal, source anchor, recorded progression, open watchpoints, pending
+   advisory pivots, and linked Teaching and Practice session metadata. It does
+   not read transcripts or source bodies.
+5. **Check connection** opens the original diagnostics view with the Companion
+   API version, capabilities, and saved path count. If no paths are found, create
+   one in Learning Path and reload the browser. An incompatible schema or invalid
+   path record is reported without changing or exposing the record.
 
-This check only verifies the readable store and its path records. It does not
+Diagnostics only verify the readable store and its path records. It does not
 validate workspace content or infer whether the Learning Path plugin is enabled;
 a readable store can remain on disk after the plugin is disabled. It never
 sends learning content to a model or writes either plugin's data. There are no
 host-mediated cross-plugin calls yet; only the backend adapter knows about
 sibling-store discovery.
 
+## Browser limits and navigation
+
+- Lists display up to 50 choices per page and unit details preview up to 12
+  entries of each kind. These caps bound the RPC payload, not the pinned
+  upstream reader's file I/O. Learning Path data may change between reads;
+  use **Reload paths** to refresh and reset the selection.
+- **Open session** uses LearnHarness's public native session navigation. A
+  saved link may point to a session that no longer exists. No session is opened
+  unless you click the button.
+- LearnHarness plugin API v1 cannot open another plugin's view. To see the
+  full curriculum or manage your path, open **Learning Path** from the host
+  sidebar. Ultrathinking does not use private routes or write to either store.
+
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Path and node browsing (M1), practice plans, and
-other learner workflows are not part of this milestone.
+See [ROADMAP.md](ROADMAP.md). Practice plans and other learner workflows are
+future milestones.

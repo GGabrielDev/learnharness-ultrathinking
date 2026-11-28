@@ -26,6 +26,7 @@ try {
   for (const file of ["manifest.json", "LICENSE", "THIRD-PARTY.md"]) {
     await fs.copyFile(path.join(root, file), path.join(stage, file));
   }
+  await fs.copyFile(path.join(root, "src/browser.css"), path.join(stage, "styles.css"));
   await checkOutput();
   await fs.rm(output, { recursive: true, force: true });
   await fs.rename(stage, output);
