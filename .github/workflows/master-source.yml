@@ -1,0 +1,28 @@
+name: Master promotion policy
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions: {}
+
+jobs:
+  check-source:
+    # Keep this job name unique: it is configured as a required check on master.
+    name: promotion-master-source
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a promotion from this repository's dev branch
+        shell: bash
+        run: |
+          if ! jq -e '
+            .repository.id != null and
+            .pull_request.base.repo.id == .repository.id and
+            .pull_request.base.ref == "master" and
+            .pull_request.head.repo.id == .repository.id and
+            .pull_request.head.ref == "dev"
+          ' "$GITHUB_EVENT_PATH" >/dev/null; then
+            echo "::error::Master accepts pull requests only from this repository's dev branch. Target dev instead."
+            exit 1
+          fi
