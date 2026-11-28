@@ -1,8 +1,8 @@
 # LearnHarness Ultrathinking
 
 Ultrathinking is a LearnHarness companion for deliberate practice around an
-existing Learning Path. This build has a **read-only path and unit browser**
-and a compatibility check; it is not a practice interface. It uses the documented [Learning Path Companion
+existing Learning Path. Browse the curriculum read-only, then create and edit
+manual practice plans in Ultrathinking. The browser uses the documented [Learning Path Companion
 API v1](https://github.com/kerr-mwv/learning-path-plugin/blob/v1.0.0/docs/companion-api.md).
 
 ## Build and check
@@ -55,9 +55,27 @@ sibling-store discovery.
   unless you click the button.
 - LearnHarness plugin API v1 cannot open another plugin's view. To see the
   full curriculum or manage your path, open **Learning Path** from the host
-  sidebar. Ultrathinking does not use private routes or write to either store.
+  sidebar. Ultrathinking does not use private routes or write to Learning Path.
+
+## Practice plans
+
+1. Select a unit and click **Create practice plan**. Fill in an objective,
+   method, attempt status, feedback source, and optionally evidence requirements
+   and a learner reflection. Click **Save practice plan** to create the record.
+2. Use **Saved practice plans** to open or edit an existing plan. This works
+   even if Learning Path is missing or temporarily unreadable. New plans
+   require a unit that Learning Path can still resolve at save time.
+
+Plans are linked by stable path and unit IDs. They keep a snapshot of the unit
+label so they remain recognizable away from the curriculum. Attempt status is
+self-reported; it does not update Learning Path progression. No model is called.
+
+Records live in `plans/<planId>.json` under Ultrathinking's own `data/`. Each
+record is schema-versioned and replaced atomically; invalid and newer records
+are reported, not migrated or rewritten. Concurrent edits from the same backend
+are checked against the revision the editor read. Keep `data/` when updating.
 
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Practice plans and other learner workflows are
-future milestones.
+See [ROADMAP.md](ROADMAP.md). Generated prompts, individual attempt records,
+and automated feedback are not part of this build.

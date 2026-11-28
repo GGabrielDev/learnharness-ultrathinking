@@ -3,10 +3,13 @@ import { BROWSER_OPERATION } from "./browser.ts";
 import type { BrowserRequest } from "./browser.ts";
 import { DIAGNOSTICS_OPERATION } from "./diagnostics.ts";
 import { openLearningPathBackend } from "./learning-path.ts";
+import { isLearningPathId, PRACTICE_OPERATION, readPlanRequest } from "./practice.ts";
+import type { PlanResult } from "./practice.ts";
+import { openPracticeStore } from "./practice-store.ts";
 
 /** IDs follow Learning Path v1's identifier syntax; no caller-supplied store paths. */
 function readId(value: unknown): string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value) || value.includes("..")) {
+  if (!isLearningPathId(value)) {
     throw new Error("Invalid Learning Path identifier.");
   }
   return value;
@@ -40,7 +43,27 @@ export function activate(ctx: PluginBackendContext): () => void {
     if (ctx.signal.aborted) throw new Error("Ultrathinking is no longer active.");
     return provider.browse(readBrowserRequest(input));
   });
+  const practice = openPracticeStore(ctx.dataDirectory);
+  const disposePractice = ctx.handle(PRACTICE_OPERATION, (input): PlanResult => {
+    if (ctx.signal.aborted) throw new Error("Ultrathinking is no longer active.");
+    const request = readPlanRequest(input);
+    if (!request) return { status: "invalid" };
+    try {
+      switch (request.kind) {
+        case "list": return practice.list(request.offset);
+        case "get": return practice.get(request.id);
+        case "update": return practice.update(request.id, request.revision, request.fields);
+        case "create": {
+          const unit = provider.practiceUnit(request.unit);
+          return unit.status === "unit" ? practice.create(request.unit, unit.title, request.fields) : { status: unit.status };
+        }
+      }
+    } catch {
+      return { status: "unavailable" };
+    }
+  });
   return () => {
+    disposePractice();
     disposeBrowser();
     disposeDiagnostics();
   };

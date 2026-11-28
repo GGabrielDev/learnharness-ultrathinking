@@ -10,6 +10,7 @@ import {
 import { DETAIL_LIMIT, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserRequest, BrowserResult, Preview, StoreFailure } from "./browser.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
+import type { PlanUnit } from "./practice.ts";
 
 function failureStatus(error: unknown): StoreFailure {
   if (error instanceof IntegrationError) {
@@ -65,6 +66,15 @@ export function openLearningPathBackend(pluginDirectory: string) {
         return { ...base, status: pathCount === 0 ? "empty" : "ready", capabilities, pathCount };
       } catch (error) {
         return failure(failureStatus(error));
+      }
+    },
+
+    practiceUnit(unit: PlanUnit): { status: "unit"; title: string } | { status: "stale" | "provider_unavailable" } {
+      try {
+        const node = integration.getNode(unit.pathId, unit.nodeId);
+        return node?.moduleId === unit.moduleId ? { status: "unit", title: bounded(node.title, 200) } : { status: "stale" };
+      } catch {
+        return { status: "provider_unavailable" };
       }
     },
 

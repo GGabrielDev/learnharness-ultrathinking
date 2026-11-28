@@ -9,6 +9,8 @@ import { activate } from "../src/backend.ts";
 import { BROWSER_OPERATION, DETAIL_LIMIT, PAGE_SIZE } from "../src/browser.ts";
 import type { BrowserResult } from "../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../src/diagnostics.ts";
+import { PLAN_LIMITS, PRACTICE_OPERATION } from "../src/practice.ts";
+import type { PlanFields, PlanResult } from "../src/practice.ts";
 
 const fixture = fs.readFileSync(new URL("./fixtures/velora/path-velora-beads.json", import.meta.url), "utf8");
 const capabilities = ["paths", "structure", "workspace", "errors", "pivots"];
@@ -23,15 +25,19 @@ function setup(t: TestContext) {
   const recordPath = path.join(pathsDir, "path-velora-beads.json");
   const signal = new AbortController();
   const operations = new Map<string, (input?: unknown) => unknown>();
-  const dispose = activate({
+  const ctx = {
     directory, dataDirectory, signal: signal.signal,
     handle(name, handler) {
       operations.set(name, handler);
       return () => { operations.delete(name); };
     },
-  } as Pick<PluginBackendContext, "directory" | "dataDirectory" | "signal" | "handle"> as PluginBackendContext);
+  } satisfies Pick<PluginBackendContext, "directory" | "dataDirectory" | "signal" | "handle">;
+  const start = () => activate(ctx as PluginBackendContext);
+  let dispose = start();
   return {
-    signal, dispose, learningPathData, dataDirectory, recordPath,
+    signal, dispose: () => dispose(), learningPathData, dataDirectory, recordPath,
+    restart() { dispose(); dispose = start(); },
+    plan: (input: unknown) => operations.get(PRACTICE_OPERATION)?.(input) as PlanResult,
     call: (input?: unknown) => operations.get(DIAGNOSTICS_OPERATION)?.(input),
     browse: (input: unknown) => operations.get(BROWSER_OPERATION)?.(input) as BrowserResult,
     put(raw: string, id?: string) {
@@ -170,4 +176,86 @@ test("browser validates selection parameters and refuses requests after shutdown
   assert.throws(() => host.browse(null), /Invalid browser request/);
   host.signal.abort();
   assert.throws(() => host.browse(pathsRequest), /no longer active/);
+});
+
+const planFields: PlanFields = {
+  objective: "Explain one transfer without looking", method: "retrieval", attemptStatus: "not_started",
+  evidence: "A written explanation", feedbackSource: "self", reflection: "",
+};
+const createPlan = { kind: "create", unit: { pathId, moduleId, nodeId }, fields: planFields } as const;
+
+test("creates from a current unit, then reads and edits after restart without Learning Path", (t) => {
+  const host = setup(t);
+  assert.deepEqual(host.plan({ kind: "list", offset: 0 }), { status: "list", entries: [], total: 0 });
+  assert.deepEqual(host.plan(createPlan), { status: "provider_unavailable" });
+  host.put(fixture);
+  for (const unit of [{ pathId: "deleted" }, { moduleId: "moved" }, { nodeId: "deleted" }]) {
+    assert.deepEqual(host.plan({ ...createPlan, unit: { ...createPlan.unit, ...unit } }), { status: "stale" });
+  }
+  assert.ok(!fs.existsSync(host.dataDirectory));
+  const saved = host.plan(createPlan);
+  assert.equal(saved.status, "plan");
+  assert.equal(saved.plan.schemaVersion, 1);
+  assert.equal(saved.plan.revision, 1);
+  assert.equal(saved.plan.pathId, pathId);
+  assert.equal(saved.plan.nodeId, nodeId);
+  const directory = path.join(host.dataDirectory, "plans");
+  assert.deepEqual(fs.readdirSync(directory), [`${saved.plan.id}.json`]);
+  assert.equal(fs.readFileSync(host.recordPath, "utf8"), fixture);
+  fs.rmSync(host.learningPathData, { recursive: true });
+  host.restart();
+  const reader = { kind: "get", id: saved.plan.id };
+  assert.deepEqual(host.plan(reader), saved);
+  assert.deepEqual(host.plan({ kind: "list", offset: 0 }), {
+    status: "list", total: 1, entries: [{ status: "plan", summary: {
+      id: saved.plan.id, unitTitle: saved.plan.unitTitle, objective: planFields.objective, attemptStatus: "not_started",
+    } }],
+  });
+  const changes = { ...planFields, attemptStatus: "completed", reflection: "Needed another attempt." };
+  const update = { kind: "update", id: saved.plan.id, revision: saved.plan.revision, fields: changes };
+  const updated = host.plan(update);
+  assert.equal(updated.status, "plan");
+  assert.equal(updated.plan.reflection, changes.reflection);
+  assert.equal(updated.plan.revision, 2);
+  assert.equal(updated.plan.pathId, pathId);
+  assert.equal(updated.plan.nodeId, nodeId);
+  assert.deepEqual(host.plan(update), { status: "conflict" });
+  host.restart();
+  assert.deepEqual(host.plan(reader), updated);
+  assert.deepEqual(fs.readdirSync(directory), [`${saved.plan.id}.json`]);
+  assert.ok(!fs.existsSync(host.learningPathData));
+});
+
+test("rejects invalid input and refuses to rewrite corrupt, oversize or newer records", (t) => {
+  const host = setup(t);
+  host.put(fixture);
+  for (const fields of [
+    { ...planFields, objective: " " }, { ...planFields, objective: "x".repeat(PLAN_LIMITS.objective + 1) },
+    { ...planFields, method: "unknown" }, { ...planFields, file: "somewhere.json" },
+  ]) assert.deepEqual(host.plan({ ...createPlan, fields }), { status: "invalid" });
+  assert.deepEqual(host.plan({ kind: "get", id: "../../other" }), { status: "invalid" });
+  assert.ok(!fs.existsSync(host.dataDirectory));
+  const saved = host.plan(createPlan);
+  assert.equal(saved.status, "plan");
+  const id = saved.plan.id;
+  const filename = path.join(host.dataDirectory, "plans", `${id}.json`);
+  const unaffected = host.plan(createPlan);
+  assert.equal(unaffected.status, "plan");
+  for (const [bytes, status] of [
+    ["{", "corrupt"], [JSON.stringify({ ...saved.plan, nodeId: "../bad" }), "corrupt"],
+    ["x".repeat(24 * 1024 + 1), "corrupt"], [JSON.stringify({ ...saved.plan, schemaVersion: 2 }), "incompatible"],
+  ] as const) {
+    fs.writeFileSync(filename, bytes);
+    assert.deepEqual(host.plan({ kind: "get", id }), { status });
+    assert.deepEqual(host.plan({ kind: "update", id, revision: 1, fields: planFields }), { status });
+    const listed = host.plan({ kind: "list", offset: 0 });
+    assert.equal(listed.status, "list");
+    assert.ok(listed.entries.some((entry) => entry.status === status && entry.id === id));
+    assert.ok(listed.entries.some((entry) => entry.status === "plan" && entry.summary.id === unaffected.plan.id));
+    assert.equal(fs.readFileSync(filename, "utf8"), bytes);
+  }
+  host.signal.abort();
+  assert.throws(() => host.plan({ kind: "list", offset: 0 }), /no longer active/);
+  host.dispose();
+  assert.equal(host.plan({ kind: "list", offset: 0 }), undefined);
 });

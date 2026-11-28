@@ -5,6 +5,8 @@ import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { BROWSER_OPERATION, PAGE_SIZE } from "../src/browser.ts";
 import type { BrowserRequest, BrowserResult } from "../src/browser.ts";
 import { mountPathBrowser } from "../src/path-browser.ts";
+import { PRACTICE_OPERATION } from "../src/practice.ts";
+import type { PlanRequest, PlanResult } from "../src/practice.ts";
 
 const list = (...ids: string[]): BrowserResult => ({ status: "list", page: { items: ids.map((id) => ({ id, title: id })), total: ids.length } });
 const node: BrowserResult = {
@@ -18,7 +20,7 @@ const node: BrowserResult = {
   },
 };
 
-function setup(load: (input: BrowserRequest) => Promise<BrowserResult>) {
+function setup(load: (input: BrowserRequest) => Promise<BrowserResult>, practice?: (request: PlanRequest) => Promise<PlanResult>) {
   const { document, Event } = parseHTML("<main></main>");
   const container = document.querySelector("main")! as unknown as HTMLElement;
   const signal = new AbortController();
@@ -27,15 +29,17 @@ function setup(load: (input: BrowserRequest) => Promise<BrowserResult>) {
   const ctx = {
     signal: new AbortController().signal,
     app: { openSession: (id: string) => navigation.push(`session:${id}`), openView: (id: string) => navigation.push(`view:${id}`) },
-    call(operation: string, input: BrowserRequest) {
+    call(operation: string, input: BrowserRequest | PlanRequest) {
+      if (operation === PRACTICE_OPERATION && practice) return practice(input as PlanRequest);
       assert.equal(operation, BROWSER_OPERATION);
-      calls.push(input);
-      return load(input);
+      calls.push(input as BrowserRequest);
+      return load(input as BrowserRequest);
     },
   } as unknown as PluginFrontendContext;
   const unmount = mountPathBrowser(ctx)(container, signal.signal) as () => void;
   return {
-    unmount, signal, calls, navigation,
+    unmount, signal, calls, navigation, container,
+    submit(form: HTMLFormElement) { form.dispatchEvent(new Event("submit", { cancelable: true }) as unknown as globalThis.Event); },
     text: () => container.textContent ?? "",
     choose(index: number, id: string) {
       const field = container.querySelectorAll("select")[index];
@@ -138,5 +142,42 @@ test("navigates past the first page and ignores a response after abort", async (
   resolve(list("late result"));
   await tick(); await tick();
   assert.doesNotMatch(view.text(), /late result/);
+  view.unmount();
+});
+
+test("creates only from selected unit and drops a late save result when the selection changes", async () => {
+  const calls: PlanRequest[] = [];
+  let resolve!: (result: PlanResult) => void;
+  const pending = new Promise<PlanResult>((done) => { resolve = done; });
+  const view = setup(async (input) => normal(input), (input) => { calls.push(input); return pending; });
+  await tick();
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  view.click("Create practice plan");
+  let form = view.container.querySelector("form")!;
+  view.submit(form);
+  assert.match(view.text(), /Check the practice plan fields/);
+  assert.equal(calls.length, 0);
+  view.click("Cancel");
+  assert.equal(view.container.querySelector("form"), null);
+  view.click("Create practice plan");
+  form = view.container.querySelector("form")!;
+  form.querySelector("textarea")!.value = "Describe the transfer from memory";
+  view.submit(form);
+  view.submit(form);
+  assert.deepEqual(calls, [{ kind: "create", unit: { pathId: "path-a", moduleId: "module-path-a", nodeId: "node-path-a" }, fields: {
+    objective: "Describe the transfer from memory", method: "retrieval", attemptStatus: "not_started",
+    evidence: "", feedbackSource: "none", reflection: "",
+  } }]);
+  view.choose(0, "path-b"); await tick();
+  resolve({ status: "stale" });
+  await tick(); await tick();
+  assert.equal(view.container.querySelector("form"), null);
+  assert.doesNotMatch(view.text(), /no longer available|Practice plan saved/);
+  view.submit(form);
+  assert.equal(calls.length, 1);
+  view.click("Saved practice plans");
+  assert.deepEqual(view.navigation, ["view:practice-plans"]);
   view.unmount();
 });
