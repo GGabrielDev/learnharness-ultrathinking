@@ -10,6 +10,7 @@ import {
 import { DETAIL_LIMIT, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserRequest, BrowserResult, Preview, StoreFailure } from "./browser.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
+import type { SourceAnchor } from "./attempt.ts";
 import type { PlanUnit } from "./practice.ts";
 
 function failureStatus(error: unknown): StoreFailure {
@@ -29,6 +30,15 @@ function bounded(text: string, limit: number): string {
   const end = limit - 1;
   const split = (text.charCodeAt(end) & 0xfc00) === 0xdc00;
   return text.slice(0, end - Number(split)) + "…";
+}
+
+function projectSourceAnchor({ reference, chapter, section, pages }: SourceAnchor): SourceAnchor {
+  return {
+    reference: bounded(reference, 200),
+    ...(chapter === undefined ? {} : { chapter: bounded(chapter, 160) }),
+    ...(section === undefined ? {} : { section: bounded(section, 160) }),
+    ...(pages === undefined ? {} : { pages: bounded(pages, 160) }),
+  };
 }
 
 function page(rows: readonly BrowserChoice[] | null, offset: number): BrowserResult {
@@ -78,6 +88,17 @@ export function openLearningPathBackend(pluginDirectory: string) {
       }
     },
 
+    attemptUnit(pathId: string, nodeId: string): { status: "unit"; title: string; sourceAnchor: SourceAnchor }
+      | { status: "stale" | "provider_unavailable" } {
+      try {
+        const node = integration.getNode(pathId, nodeId);
+        return node ? { status: "unit", title: bounded(node.title, 200), sourceAnchor: projectSourceAnchor(node.sourceAnchor) }
+          : { status: "stale" };
+      } catch {
+        return { status: "provider_unavailable" };
+      }
+    },
+
     browse(request: BrowserRequest): BrowserResult {
       try {
         switch (request.kind) {
@@ -92,18 +113,12 @@ export function openLearningPathBackend(pluginDirectory: string) {
             const errors = integration.listOpenErrors(pathId, nodeId);
             const pivots = integration.listPendingPivots(pathId);
             if (!errors || !pivots) return { status: "stale" };
-            const { reference, chapter, section, pages } = node.sourceAnchor;
             return {
               status: "node",
               node: {
                 title: bounded(node.title, 200), goal: bounded(node.goal, 800),
                 type: node.type, progression: node.progression,
-                sourceAnchor: {
-                  reference: bounded(reference, 200),
-                  ...(chapter === undefined ? {} : { chapter: bounded(chapter, 160) }),
-                  ...(section === undefined ? {} : { section: bounded(section, 160) }),
-                  ...(pages === undefined ? {} : { pages: bounded(pages, 160) }),
-                },
+                sourceAnchor: projectSourceAnchor(node.sourceAnchor),
                 errors: preview(errors, ({ category, summary }) => ({ category, summary: bounded(summary, 400) })),
                 pivots: preview(pivots.filter((pivot) => pivot.nodeId === nodeId), ({ proposalType, title, rationale }) => ({
                   proposalType, title: bounded(title, 200), rationale: bounded(rationale, 400),

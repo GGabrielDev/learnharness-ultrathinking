@@ -11,6 +11,7 @@
 .ultrathinking-browser h2 { font-size: 1.25rem; }
 .ultrathinking-browser h4 { margin-block-start: 0.75rem; }
 .ultrathinking-browser ul { list-style: disc; padding-inline-start: 1.5rem; }
+.ultrathinking-browser ol { list-style: decimal; padding-inline-start: 1.5rem; }
 .ultrathinking-browser li { margin-block: 0.25rem; }
 .ultrathinking-browser label { display: grid; gap: 0.25rem; }
 .ultrathinking-browser :is(select, textarea) { inline-size: 100%; min-inline-size: 0; }

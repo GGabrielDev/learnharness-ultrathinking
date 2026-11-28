@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ATTEMPT_OPERATION } from "../../src/attempt.ts";
 import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
@@ -56,16 +57,38 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const updated = call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: 1, fields: updatedFields });
   assert.equal(updated.status, "plan"); assert.equal(call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: 1, fields: updatedFields }).status, "conflict");
   dispose(); dispose = activate(context); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "plan");
+  const planId = created.plan.id;
+  const pending = call(ATTEMPT_OPERATION, { kind: "generate", planId, revision: updated.plan.revision, format: "free_recall", count: 2 });
+  assert.equal(pending.status, "attempt");
+  assert.equal(pending.attempt.state, "pending");
+  assert.equal(pending.attempt.nodeId, node.id);
+  assert.deepEqual(pending.attempt.sourceAnchor, node.sourceAnchor);
+  assert.equal(pending.attempt.prompts.length, 2);
+  assert.ok(!("feedback" in pending.attempt));
+  const attemptKey = { planId, id: pending.attempt.id };
+  assert.equal(call(ATTEMPT_OPERATION, { kind: "submit", ...attemptKey, answers: ["Only one answer"], evidence: "Partial" }).status, "invalid");
+  assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), pending);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
   const offline = call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }); assert.equal(offline.status, "plan");
   const offlineUpdated = call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: offline.plan.revision, fields: { ...updatedFields, reflection: "Edited offline" } });
   assert.equal(offlineUpdated.status, "plan");
+  assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), pending);
+  const answers = ["First explanation", "Second explanation"];
+  const evidence = "Two written explanations";
+  const completed = call(ATTEMPT_OPERATION, { kind: "submit", ...attemptKey, answers, evidence });
+  assert.equal(completed.status, "attempt");
+  assert.equal(completed.attempt.state, "submitted");
+  assert.deepEqual(completed.attempt.answers, answers);
+  assert.equal(completed.attempt.evidence, evidence);
+  assert.match(completed.attempt.feedback, /^Self-check:/);
+  dispose(); dispose = activate(context);
+  assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), completed);
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart"] }, null, 2));
 } finally {
-  try { controller.abort(); } finally {
+  try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }
   }
 }
