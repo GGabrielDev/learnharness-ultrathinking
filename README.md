@@ -99,7 +99,33 @@ Up to 100 attempts per plan are stored atomically in Ultrathinking's own
 `data/attempts/<planId>/<attemptId>.json`, with path/unit IDs and a source-anchor
 snapshot. There are no model calls, background jobs, schedules, or writes to
 Learning Path or native sessions. See the [fixture smoke harness](scripts/smoke/README.md)
-for the M0–M3 checks and live-verification limits.
+for the M0–M4 checks and live-verification limits.
+
+## Native sessions from a saved practice plan
+
+Open a saved plan and click **Find linked sessions**. This lists the Teaching
+and Practice sessions Learning Path linked to the plan’s unit. Ultrathinking
+checks IDs and session kinds against the host’s read-only `learning.listSessions()`
+summaries; it does not request transcripts. **Open session** rechecks the link
+and the native session before calling `app.openSession()`. This action neither
+creates a chat nor sends a message.
+
+Use **Remember for this plan** to keep a reference in Ultrathinking’s own
+`data/sessions/<planId>.json` (up to 20 per plan). This does not change the
+Learning Path link. Missing, unlinked, changed-kind, or unverified sessions
+cannot be opened from the saved plan. Remembered references remain visible and
+can be forgotten when Learning Path is unavailable. **Forget association**
+removes only the Ultrathinking reference. Discovery displays other links in
+pages of 25; this bounds the projection, not the SDK’s full summary read.
+The companion and host reads are separate snapshots: a link can still change
+after verification.
+
+The pinned LearnHarness v0.7.0 SDK does not expose native-session creation or
+cross-plugin navigation. To create or attach a chat, open **Learning Path**
+in the host sidebar and use the controls for the plan’s unit. Return via
+**Ultrathinking → Saved practice plans** and reopen your plan. The SDK supports
+opening this plugin’s own view, but this release uses that manual return flow
+rather than adding chat-level return actions or tutor instructions/tools.
 
 ## Roadmap
 

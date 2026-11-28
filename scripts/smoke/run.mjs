@@ -8,6 +8,7 @@ import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
 import { PRACTICE_OPERATION } from "../../src/practice.ts";
+import { SESSION_OPERATION } from "../../src/sessions.ts";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--real-url")) {
@@ -39,7 +40,11 @@ fs.mkdirSync(paths, { recursive: true });
 fs.writeFileSync(path.join(paths, `${pathId}.json`), JSON.stringify({ schemaVersion: 1, revision: 1, path: fixture.path }));
 const operations = new Map();
 controller = new AbortController();
-const context = { directory: pluginDirectory, dataDirectory: pluginData, signal: controller.signal, handle(name, handler) { operations.set(name, handler); return () => operations.delete(name); } };
+let nativeSessions = [{ id: "smoke-chat", kind: "teach" }];
+const context = { directory: pluginDirectory, dataDirectory: pluginData, signal: controller.signal,
+  learning: { listSessions: () => nativeSessions },
+  handle(name, handler) { operations.set(name, handler); return () => operations.delete(name); },
+};
 const call = (name, input) => operations.get(name)(input);
 const fields = { objective: "Synthetic objective", method: "retrieval", attemptStatus: "not_started", evidence: "Synthetic evidence", feedbackSource: "self", reflection: "" };
   fs.mkdirSync(pluginDirectory, { recursive: true });
@@ -58,6 +63,15 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(updated.status, "plan"); assert.equal(call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: 1, fields: updatedFields }).status, "conflict");
   dispose(); dispose = activate(context); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "plan");
   const planId = created.plan.id;
+  const sessionList = { kind: "list", planId, offset: 0 };
+  const sessionOpen = { kind: "open", planId, chatId: "smoke-chat" };
+  const found = call(SESSION_OPERATION, sessionList);
+  assert.equal(found.status, "list");
+  assert.equal(found.candidates[0]?.availability, "available");
+  assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "open", chatId: "smoke-chat" });
+  assert.deepEqual(call(SESSION_OPERATION, { ...sessionOpen, kind: "remember" }), { status: "saved" });
+  nativeSessions = [];
+  assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "missing" });
   const pending = call(ATTEMPT_OPERATION, { kind: "generate", planId, revision: updated.plan.revision, format: "free_recall", count: 2 });
   assert.equal(pending.status, "attempt");
   assert.equal(pending.attempt.state, "pending");
@@ -69,6 +83,12 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(call(ATTEMPT_OPERATION, { kind: "submit", ...attemptKey, answers: ["Only one answer"], evidence: "Partial" }).status, "invalid");
   assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), pending);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
+  const offlineSessions = call(SESSION_OPERATION, sessionList);
+  assert.equal(offlineSessions.status, "list");
+  assert.equal(offlineSessions.discovery, "provider_unavailable");
+  assert.equal(offlineSessions.remembered[0]?.chatId, "smoke-chat");
+  assert.equal(offlineSessions.remembered[0]?.availability, "unverified");
+  assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "provider_unavailable" });
   const offline = call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }); assert.equal(offline.status, "plan");
   const offlineUpdated = call(PRACTICE_OPERATION, { kind: "update", id: created.plan.id, revision: offline.plan.revision, fields: { ...updatedFields, reflection: "Edited offline" } });
   assert.equal(offlineUpdated.status, "plan");
@@ -86,7 +106,7 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart"] }, null, 2));
 } finally {
   try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }

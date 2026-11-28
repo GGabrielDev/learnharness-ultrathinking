@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M3 backend smoke test:
+Run the deterministic M0–M4 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -19,6 +19,9 @@ and the checked-in synthetic Velora fixture. It asserts:
 - M3 attempts: source-linked prompts, no feedback before a complete submission,
   recovery of a pending attempt after reactivation and Learning Path removal,
   and persisted answers, self-check feedback, and evidence after submission.
+- M4 sessions: match a unit link to an SDK session-summary double, remember
+  it, refuse navigation when it disappears, and keep the association visible
+  but unverified after reactivation with Learning Path removed.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass

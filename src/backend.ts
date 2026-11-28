@@ -9,6 +9,7 @@ import { openLearningPathBackend } from "./learning-path.ts";
 import { isLearningPathId, PRACTICE_OPERATION, readPlanRequest } from "./practice.ts";
 import type { PlanResult } from "./practice.ts";
 import { openPracticeStore } from "./practice-store.ts";
+import { registerPlanSessions } from "./session-service.ts";
 
 /** IDs follow Learning Path v1's identifier syntax; no caller-supplied store paths. */
 function readId(value: unknown): string {
@@ -89,7 +90,9 @@ export function activate(ctx: PluginBackendContext): () => void {
       return { status: "unavailable" };
     }
   });
+  const disposeSessions = registerPlanSessions(ctx, practice, provider);
   return () => {
+    disposeSessions();
     disposeAttempts();
     disposePractice();
     disposeBrowser();

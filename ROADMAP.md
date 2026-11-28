@@ -90,13 +90,21 @@ set with no silent path mutation or mastery claim.
 
 **Goal:** use LearnHarness Teaching/Practice chats while preserving plugin ownership.
 
-- Add explicit actions to start or open a native session for a selected unit.
-- Use existing Learning Path child-session links when available.
-- Add companion instructions/tools only through supported LearnHarness SDK extension points.
-- If the host cannot expose a cross-plugin service, use a learner-visible handoff and stable IDs rather than private plugin calls.
-- Record the session ID as companion metadata; do not rewrite the native chat.
+- From a saved plan, explicitly discover Learning Path child-session links
+  for its unit, verify existence and kind through host session summaries, and
+  open a verified Teaching or Practice chat through the SDK.
+- Save or forget Ultrathinking-owned plan/session references. Preserve those
+  references when the curriculum provider is unavailable, but do not open an
+  unverified link.
+- Use a manual handoff through the host sidebar for native chat creation,
+  attachment, and return to the plan. The pinned SDK cannot create native
+  sessions or navigate into another plugin’s view. A dedicated return action
+  and tutor instructions/tools are deferred; this slice neither needs them nor
+  makes model calls.
 
-**Exit criteria:** a learner can move between the companion practice plan and a native session without duplicate or ambiguous ownership.
+**Exit criteria:** a learner can move between the companion practice plan and a
+verified native session without duplicate or ambiguous ownership, and see when
+saved links cannot be verified. No native or Learning Path data is modified.
 
 ## Milestone 5 — artifact submission and feedback provenance
 

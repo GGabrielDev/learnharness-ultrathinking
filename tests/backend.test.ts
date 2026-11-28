@@ -11,11 +11,13 @@ import type { BrowserResult } from "../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../src/diagnostics.ts";
 import { PLAN_LIMITS, PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanFields, PlanResult } from "../src/practice.ts";
+import { SESSION_OPERATION, SESSION_PAGE_SIZE } from "../src/sessions.ts";
+import type { SessionResult } from "../src/sessions.ts";
 
 const fixture = fs.readFileSync(new URL("./fixtures/velora/path-velora-beads.json", import.meta.url), "utf8");
 const capabilities = ["paths", "structure", "workspace", "errors", "pivots"];
 
-function setup(t: TestContext) {
+function setup(t: TestContext, listSessions?: () => readonly { id: string; kind: "teach" | "practice" }[]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ultrathinking-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const directory = path.join(root, "learnharness-ultrathinking", "dist");
@@ -32,11 +34,15 @@ function setup(t: TestContext) {
       return () => { operations.delete(name); };
     },
   } satisfies Pick<PluginBackendContext, "directory" | "dataDirectory" | "signal" | "handle">;
-  const start = () => activate(ctx as PluginBackendContext);
+  const start = () => activate({ ...ctx, learning: {
+    listSessions() { assert.ok(listSessions, "unexpected native session discovery"); return listSessions(); },
+    getSession() { assert.fail("should not read transcripts"); },
+  } } as unknown as PluginBackendContext);
   let dispose = start();
   return {
     signal, dispose: () => dispose(), learningPathData, dataDirectory, recordPath,
     restart() { dispose(); dispose = start(); },
+    sessions: (input: unknown) => operations.get(SESSION_OPERATION)?.(input) as SessionResult,
     plan: (input: unknown) => operations.get(PRACTICE_OPERATION)?.(input) as PlanResult,
     call: (input?: unknown) => operations.get(DIAGNOSTICS_OPERATION)?.(input),
     browse: (input: unknown) => operations.get(BROWSER_OPERATION)?.(input) as BrowserResult,
@@ -258,4 +264,118 @@ test("rejects invalid input and refuses to rewrite corrupt, oversize or newer re
   assert.throws(() => host.plan({ kind: "list", offset: 0 }), /no longer active/);
   host.dispose();
   assert.equal(host.plan({ kind: "list", offset: 0 }), undefined);
+});
+
+
+test("saved-plan session discovery is scoped, bounded and read-only; opening rechecks the SDK", (t) => {
+  let reads = 0;
+  let native: { id: string; kind: "teach" | "practice"; title?: string }[] = [
+    { id: "lesson-a", kind: "teach", title: "host-private title" }, { id: "practice-a", kind: "practice" },
+    { id: "changed-kind", kind: "teach" }, { id: "other-unit", kind: "teach" },
+  ];
+  const host = setup(t, () => { reads++; return native; });
+  const record = JSON.parse(fixture);
+  const [node, other] = record.path.modules[0].nodes;
+  const link = (chatId: string, kind: "teaching" | "practice" = "teaching") => ({ chatId, kind, label: chatId, createdAt: record.path.updatedAt });
+  node.childSessions = [link("lesson-a"), link("practice-a", "practice"), link("missing-chat"), link("changed-kind", "practice"),
+    ...Array.from({ length: SESSION_PAGE_SIZE }, (_, index) => link(`page-${index}`))];
+  other.childSessions = [link("other-unit")];
+  const saved = JSON.stringify(record);
+  host.put(saved);
+  const created = host.plan({ kind: "create", unit: { pathId, moduleId, nodeId }, fields: {
+    objective: "Review one exercise", method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "",
+  } });
+  assert.equal(created.status, "plan");
+  const planId = created.plan.id;
+  const entries = host.sessions({ kind: "list", planId, offset: 0 });
+  assert.equal(entries.status, "list");
+  assert.equal(entries.discovery, "ready");
+  assert.deepEqual(entries.candidates.slice(0, 4).map(({ availability }) => availability), ["available", "available", "missing", "kind_changed"]);
+  assert.equal(entries.total, SESSION_PAGE_SIZE + 4);
+  assert.equal(entries.candidates.length, SESSION_PAGE_SIZE);
+  assert.doesNotMatch(JSON.stringify(entries), /host-private title|other-unit/);
+  assert.deepEqual(entries.remembered, []);
+  assert.equal(reads, 1);
+  const next = host.sessions({ kind: "list", planId, offset: SESSION_PAGE_SIZE });
+  assert.equal(next.status, "list");
+  assert.equal(next.candidates.length, 4);
+  assert.deepEqual(host.sessions({ kind: "open", planId, chatId: "other-unit" }), { status: "unlinked" });
+  assert.deepEqual(host.sessions({ kind: "open", planId, chatId: "../not-a-session" }), { status: "invalid" });
+  assert.deepEqual(host.sessions({ kind: "open", planId, chatId: "lesson-a" }), { status: "open", chatId: "lesson-a" });
+  assert.ok(!fs.existsSync(path.join(host.dataDirectory, "sessions")));
+  native = native.filter(({ id }) => id !== "lesson-a");
+  assert.deepEqual(host.sessions({ kind: "open", planId, chatId: "lesson-a" }), { status: "missing" });
+  assert.deepEqual(host.sessions({ kind: "remember", planId, chatId: "changed-kind" }), { status: "kind_changed" });
+  assert.equal(fs.readFileSync(host.recordPath, "utf8"), saved);
+  host.signal.abort();
+  assert.throws(() => host.sessions({ kind: "list", planId, offset: 0 }), /no longer active/);
+  host.dispose();
+  assert.equal(host.sessions({ kind: "list", planId, offset: 0 }), undefined);
+});
+
+test("remembered session metadata persists across restart and stays manageable when links cannot be verified", (t) => {
+  let hostUnavailable = false;
+  const host = setup(t, () => {
+    if (hostUnavailable) throw new Error("SDK source unavailable");
+    return [{ id: "session-a", kind: "practice" }];
+  });
+  const record = JSON.parse(fixture);
+  const node = record.path.modules[0].nodes[0];
+  node.childSessions = [{ chatId: "session-a", kind: "practice", label: "Existing practice", createdAt: record.path.updatedAt }];
+  host.put(JSON.stringify(record));
+  const created = host.plan({ kind: "create", unit: { pathId, moduleId, nodeId }, fields: {
+    objective: "Recall the steps", method: "drill", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "",
+  } });
+  assert.equal(created.status, "plan");
+  const planId = created.plan.id;
+  const chatId = "session-a";
+  const remember = { kind: "remember", planId, chatId };
+  const list = { kind: "list", planId, offset: 0 };
+  const open = { kind: "open", planId, chatId };
+  const forget = { kind: "forget", planId, chatId };
+  assert.deepEqual(host.sessions(remember), { status: "saved" });
+  const file = path.join(host.dataDirectory, "sessions", `${planId}.json`);
+  const original = fs.readFileSync(file, "utf8");
+  assert.deepEqual(host.sessions(remember), { status: "saved" });
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+  const result = host.sessions(list);
+  assert.equal(result.status, "list");
+  assert.deepEqual(result.candidates, []);
+  assert.equal(result.remembered[0]?.availability, "available");
+  assert.equal(result.remembered[0]?.label, "Existing practice");
+  host.restart();
+  assert.deepEqual(host.sessions(list), result);
+  hostUnavailable = true;
+  const hostError = host.sessions(list);
+  assert.equal(hostError.status, "list");
+  assert.equal(hostError.discovery, "host_unavailable");
+  assert.equal(hostError.remembered[0]?.availability, "unverified");
+  assert.deepEqual(host.sessions(open), { status: "host_unavailable" });
+  node.childSessions = [];
+  host.put(JSON.stringify(record));
+  const staleLink = host.sessions(list);
+  assert.equal(staleLink.status, "list");
+  assert.equal(staleLink.remembered[0]?.availability, "unlinked");
+  assert.deepEqual(host.sessions(open), { status: "unlinked" });
+  fs.rmSync(host.recordPath);
+  const stalePath = host.sessions(list);
+  assert.equal(stalePath.status, "list");
+  assert.equal(stalePath.discovery, "unit_missing");
+  assert.deepEqual(host.sessions(open), { status: "unit_missing" });
+  fs.rmSync(host.learningPathData, { recursive: true });
+  const offline = host.sessions(list);
+  assert.equal(offline.status, "list");
+  assert.equal(offline.discovery, "provider_unavailable");
+  assert.equal(offline.remembered[0]?.availability, "unverified");
+  assert.deepEqual(host.sessions(open), { status: "provider_unavailable" });
+  for (const [contents, status] of [["{", "corrupt"], ['{"schemaVersion":2}', "incompatible"]] as const) {
+    fs.writeFileSync(file, contents);
+    assert.deepEqual(host.sessions(forget), { status });
+    assert.equal(fs.readFileSync(file, "utf8"), contents);
+  }
+  fs.writeFileSync(file, original);
+  assert.deepEqual(host.sessions(forget), { status: "removed" });
+  const clean = host.sessions(list);
+  assert.equal(clean.status, "list");
+  assert.deepEqual(clean.remembered, []);
 });
