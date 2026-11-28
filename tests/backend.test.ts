@@ -11,13 +11,13 @@ import type { BrowserResult } from "../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../src/diagnostics.ts";
 import { PLAN_LIMITS, PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanFields, PlanResult } from "../src/practice.ts";
-import { SESSION_OPERATION, SESSION_PAGE_SIZE } from "../src/sessions.ts";
+import { SESSION_LIMIT, SESSION_OPERATION, SESSION_PAGE_SIZE } from "../src/sessions.ts";
 import type { SessionResult } from "../src/sessions.ts";
 
 const fixture = fs.readFileSync(new URL("./fixtures/velora/path-velora-beads.json", import.meta.url), "utf8");
 const capabilities = ["paths", "structure", "workspace", "errors", "pivots"];
 
-function setup(t: TestContext, listSessions?: () => readonly { id: string; kind: "teach" | "practice" }[]) {
+function setup(t: TestContext, listSessions?: () => readonly unknown[]) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ultrathinking-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const directory = path.join(root, "learnharness-ultrathinking", "dist");
@@ -311,6 +311,38 @@ test("saved-plan session discovery is scoped, bounded and read-only; opening rec
   assert.throws(() => host.sessions({ kind: "list", planId, offset: 0 }), /no longer active/);
   host.dispose();
   assert.equal(host.sessions({ kind: "list", planId, offset: 0 }), undefined);
+});
+
+test("ignores malformed host summaries and enforces the remembered-session cap", (t) => {
+  const native = Array.from({ length: SESSION_LIMIT + 1 }, (_, index) => ({
+    id: `cap-${index}`,
+    kind: "practice",
+  }));
+  native.push({ id: "malformed", kind: "future" });
+  const host = setup(t, () => [null, { id: 42, kind: "practice" }, ...native]);
+  const record = JSON.parse(fixture);
+  const node = record.path.modules[0].nodes[0];
+  const links = native.slice(0, SESSION_LIMIT + 1).map(({ id }) => ({
+    chatId: id,
+    kind: "practice",
+    label: id,
+    createdAt: record.path.updatedAt,
+  }));
+  links.push({ chatId: "malformed", kind: "practice", label: "malformed", createdAt: record.path.updatedAt });
+  node.childSessions = links;
+  host.put(JSON.stringify(record));
+  const created = host.plan({ kind: "create", unit: { pathId, moduleId, nodeId }, fields: {
+    objective: "Remember sessions", method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "",
+  } });
+  assert.equal(created.status, "plan");
+  const planId = created.plan.id;
+  assert.deepEqual(host.sessions({ kind: "remember", planId, chatId: "malformed" }), { status: "missing" });
+  for (let index = 0; index < SESSION_LIMIT; index += 1) {
+    assert.deepEqual(host.sessions({ kind: "remember", planId, chatId: `cap-${index}` }), { status: "saved" });
+  }
+  const before = fs.readFileSync(path.join(host.dataDirectory, "sessions", `${planId}.json`), "utf8");
+  assert.deepEqual(host.sessions({ kind: "remember", planId, chatId: `cap-${SESSION_LIMIT}` }), { status: "limit" });
+  assert.equal(fs.readFileSync(path.join(host.dataDirectory, "sessions", `${planId}.json`), "utf8"), before);
 });
 
 test("remembered session metadata persists across restart and stays manageable when links cannot be verified", (t) => {

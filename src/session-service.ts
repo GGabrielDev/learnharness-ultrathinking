@@ -5,6 +5,11 @@ import { openSessionStore } from "./session-store.ts";
 import { readSessionRequest, SESSION_LIMIT, SESSION_OPERATION, SESSION_PAGE_SIZE } from "./sessions.ts";
 import type { DiscoveryStatus, SessionAvailability, SessionKind, SessionLink, SessionResult, SessionRow } from "./sessions.ts";
 
+function isHostSessionSummary(value: unknown): value is { readonly id: string; readonly kind: "teach" | "practice" } {
+  if (value === null || typeof value !== "object") return false;
+  const record = value as { readonly id?: unknown; readonly kind?: unknown };
+  return typeof record.id === "string" && (record.kind === "teach" || record.kind === "practice");
+}
 export function registerPlanSessions(ctx: PluginBackendContext, practice: ReturnType<typeof openPracticeStore>,
   provider: ReturnType<typeof openLearningPathBackend>): () => void {
   const store = openSessionStore(ctx.dataDirectory);
@@ -40,8 +45,10 @@ export function registerPlanSessions(ctx: PluginBackendContext, practice: Return
       if (ids.size) {
         try {
           // Only summary IDs and kinds for this unit are retained. No transcripts.
-          for (const { id, kind } of ctx.learning.listSessions()) {
-            if (ids.has(id)) native.set(id, kind === "teach" ? "teaching" : "practice");
+          for (const item of ctx.learning.listSessions()) {
+            if (isHostSessionSummary(item) && ids.has(item.id)) {
+              native.set(item.id, item.kind === "teach" ? "teaching" : "practice");
+            }
           }
         } catch {
           discovery = "host_unavailable";
