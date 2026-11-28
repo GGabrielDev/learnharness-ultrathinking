@@ -1,18 +1,10 @@
 import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api";
-import { DIAGNOSTICS_OPERATION } from "./diagnostics.ts";
+import { BROWSER_VIEW, DIAGNOSTICS_VIEW } from "./browser.ts";
+import { DIAGNOSTICS_OPERATION, storeStatusText } from "./diagnostics.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
+import { mountPathBrowser } from "./path-browser.ts";
 
-const VIEW = "diagnostics";
-const ACTION = "open-diagnostics";
-
-const statusText: Record<CompanionDiagnostics["status"], string> = {
-  ready: "Learning Path data is readable.",
-  empty: "No saved paths were found. Create a path in Learning Path, then check again.",
-  missing: "No readable Learning Path store was found. Install Learning Path alongside Ultrathinking, open it once, then check again.",
-  incompatible: "This Learning Path store uses an unsupported schema. Check which Ultrathinking version supports it; no data was changed.",
-  corrupt: "Learning Path contains an invalid path record. Review it in Learning Path; no data was changed.",
-  unavailable: "The Learning Path store could not be read. Check the installation and try again.",
-};
+const ACTION = "open-path-browser";
 
 function mountDiagnostics(ctx: PluginFrontendContext): PluginView["mount"] {
   return (container, signal) => {
@@ -44,7 +36,7 @@ function mountDiagnostics(ctx: PluginFrontendContext): PluginView["mount"] {
       try {
         const result = await ctx.call<CompanionDiagnostics>(DIAGNOSTICS_OPERATION);
         if (!live()) return;
-        status.textContent = statusText[result.status];
+        status.textContent = storeStatusText[result.status];
         const lines = [
           `Companion API: v${result.apiVersion} (file-store reader)`,
           `Capabilities: ${result.capabilities.join(", ") || "none detected"}`,
@@ -75,8 +67,9 @@ function mountDiagnostics(ctx: PluginFrontendContext): PluginView["mount"] {
 
 export function activate(ctx: PluginFrontendContext): () => void {
   const disposers = [
-    ctx.registerView({ id: VIEW, name: "Ultrathinking", mount: mountDiagnostics(ctx) }),
-    ctx.registerAction({ id: ACTION, name: "Ultrathinking", run: () => ctx.app.openView(VIEW) }),
+    ctx.registerView({ id: BROWSER_VIEW, name: "Ultrathinking", mount: mountPathBrowser(ctx) }),
+    ctx.registerView({ id: DIAGNOSTICS_VIEW, name: "Ultrathinking diagnostics", mount: mountDiagnostics(ctx) }),
+    ctx.registerAction({ id: ACTION, name: "Ultrathinking", run: () => ctx.app.openView(BROWSER_VIEW) }),
     ctx.placeAction({ id: "ultrathinking-sidebar", actionId: ACTION, location: "sidebar" }),
   ];
   return () => { for (const dispose of disposers.splice(0).reverse()) dispose(); };

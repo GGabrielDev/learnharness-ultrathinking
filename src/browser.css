@@ -1,0 +1,30 @@
+.ultrathinking-browser {
+  display: grid;
+  gap: 0.75rem;
+  max-inline-size: 56rem;
+  margin-inline: auto;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.ultrathinking-browser :is(h2, h3, h4) { font-weight: 600; }
+.ultrathinking-browser h2 { font-size: 1.25rem; }
+.ultrathinking-browser h4 { margin-block-start: 0.75rem; }
+.ultrathinking-browser ul { list-style: disc; padding-inline-start: 1.5rem; }
+.ultrathinking-browser li { margin-block: 0.25rem; }
+.ultrathinking-browser label { display: grid; gap: 0.25rem; }
+.ultrathinking-browser select { inline-size: 100%; min-inline-size: 0; }
+
+.ultrathinking-browser :is(button, select) {
+  border: 1px solid var(--border, currentColor);
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--background, Canvas);
+  color: var(--foreground, CanvasText);
+}
+
+.ultrathinking-browser button { margin: 0.125rem 0.25rem 0.125rem 0; }
+.ultrathinking-browser button:not(:disabled):hover { background: var(--muted, ButtonFace); }
+.ultrathinking-browser button:not(:disabled):active { background: var(--accent, ButtonFace); }
+.ultrathinking-browser :is(button, select):focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 2px; }
+.ultrathinking-browser :is(button, select):disabled { opacity: 0.55; }

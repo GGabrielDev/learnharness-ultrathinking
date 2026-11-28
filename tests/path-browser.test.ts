@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseHTML } from "linkedom";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
+import { BROWSER_OPERATION, PAGE_SIZE } from "../src/browser.ts";
+import type { BrowserRequest, BrowserResult } from "../src/browser.ts";
+import { mountPathBrowser } from "../src/path-browser.ts";
+
+const list = (...ids: string[]): BrowserResult => ({ status: "list", page: { items: ids.map((id) => ({ id, title: id })), total: ids.length } });
+const node: BrowserResult = {
+  status: "node",
+  node: {
+    title: "Velora unit", goal: "Explain a transfer", type: "concept", progression: "in_progress",
+    sourceAnchor: { reference: "Velora test fixture", section: "1.2" },
+    errors: { items: [{ category: "procedural_slip", summary: "Open watchpoint" }], total: 13 },
+    pivots: { items: [{ proposalType: "bridge", title: "Review totals", rationale: "Try a transfer" }], total: 1 },
+    sessions: { items: [{ chatId: "session-1", kind: "teaching", label: "Velora lesson", createdAt: "2026-01-15T10:00:00.000Z" }], total: 1 },
+  },
+};
+
+function setup(load: (input: BrowserRequest) => Promise<BrowserResult>) {
+  const { document, Event } = parseHTML("<main></main>");
+  const container = document.querySelector("main")! as unknown as HTMLElement;
+  const signal = new AbortController();
+  const navigation: string[] = [];
+  const calls: BrowserRequest[] = [];
+  const ctx = {
+    signal: new AbortController().signal,
+    app: { openSession: (id: string) => navigation.push(`session:${id}`), openView: (id: string) => navigation.push(`view:${id}`) },
+    call(operation: string, input: BrowserRequest) {
+      assert.equal(operation, BROWSER_OPERATION);
+      calls.push(input);
+      return load(input);
+    },
+  } as unknown as PluginFrontendContext;
+  const unmount = mountPathBrowser(ctx)(container, signal.signal) as () => void;
+  return {
+    unmount, signal, calls, navigation,
+    text: () => container.textContent ?? "",
+    choose(index: number, id: string) {
+      const field = container.querySelectorAll("select")[index];
+      assert.ok(field);
+      const option = Array.from(field.options).find((candidate) => candidate.value === id);
+      assert.ok(option, `missing choice ${id}`);
+      option.selected = true;
+      field.dispatchEvent(new Event("change") as unknown as globalThis.Event);
+    },
+    click(name: string) {
+      const button = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === name);
+      assert.ok(button);
+      assert.ok(!button.disabled);
+      button.click();
+    },
+  };
+}
+
+function normal(input: BrowserRequest): BrowserResult {
+  switch (input.kind) {
+    case "paths": return list("path-a", "path-b");
+    case "modules": return list(`module-${input.pathId}`);
+    case "nodes": return list(`node-${input.pathId}`);
+    case "node": return node;
+  }
+}
+
+const tick = () => Promise.resolve();
+
+test("browses a unit with bounded context and opens only explicitly selected native sessions", async () => {
+  const view = setup(async (input) => normal(input));
+  assert.match(view.text(), /Reading Learning Path/);
+  await tick();
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  assert.deepEqual(view.calls.map(({ kind }) => kind), ["paths", "modules", "nodes", "node"]);
+  for (const text of ["Velora unit", "Source anchor: Velora test fixture · Section 1.2", "Progression: in progress", "Open watchpoint", "Showing 1 of 13", "Review totals", "Velora lesson (teaching, added 2026-01-15)"]) {
+    assert.ok(view.text().includes(text), `missing visible context: ${text}`);
+  }
+  assert.deepEqual(view.navigation, []);
+  view.click("Open session");
+  view.click("Check connection");
+  assert.deepEqual(view.navigation, ["session:session-1", "view:diagnostics"]);
+  view.unmount();
+  assert.equal(view.text(), "");
+});
+
+test("keeps the latest selection when an older request resolves and handles a deleted unit", async () => {
+  let resolveA!: (value: BrowserResult) => void;
+  const pendingA = new Promise<BrowserResult>((resolve) => { resolveA = resolve; });
+  const view = setup(async (input) => {
+    if (input.kind === "modules" && input.pathId === "path-a") return pendingA;
+    if (input.kind === "node") return { status: "stale" };
+    return normal(input);
+  });
+  await tick();
+  view.choose(0, "path-a");
+  view.choose(0, "path-b");
+  await tick();
+  resolveA(list("old-module"));
+  await tick(); await tick();
+  assert.doesNotMatch(view.text(), /old-module/);
+  view.choose(1, "module-path-b"); await tick();
+  view.choose(2, "node-path-b"); await tick();
+  assert.match(view.text(), /selection is no longer available/);
+  assert.doesNotMatch(view.text(), /Velora unit/);
+});
+
+test("handles backend errors, empty lists and disappearance without retaining stale details", async () => {
+  let check = 0;
+  const view = setup(async () => {
+    switch (++check) {
+      case 1: throw new Error("internal backend details");
+      case 2: return list();
+      default: return { status: "missing" };
+    }
+  });
+  await tick();
+  assert.match(view.text(), /Could not load this view/);
+  assert.doesNotMatch(view.text(), /internal backend details/);
+  view.click("Reload paths"); await tick();
+  assert.match(view.text(), /No saved paths/);
+  view.click("Reload paths"); await tick();
+  assert.match(view.text(), /No readable Learning Path store/);
+  assert.doesNotMatch(view.text(), /Choose a learning path/);
+});
+
+test("navigates past the first page and ignores a response after abort", async () => {
+  let resolve!: (value: BrowserResult) => void;
+  const pending = new Promise<BrowserResult>((done) => { resolve = done; });
+  const view = setup(async (input) => {
+    if (input.kind === "paths" && input.offset === 0) return { status: "list", page: { items: [{ id: "first", title: "first" }], total: PAGE_SIZE + 1 } };
+    return pending;
+  });
+  await tick();
+  view.click("Next learning path page");
+  assert.deepEqual(view.calls.at(-1), { kind: "paths", offset: PAGE_SIZE });
+  view.signal.abort();
+  resolve(list("late result"));
+  await tick(); await tick();
+  assert.doesNotMatch(view.text(), /late result/);
+  view.unmount();
+});

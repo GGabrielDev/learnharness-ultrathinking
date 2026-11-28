@@ -4,7 +4,8 @@
   "name": "Ultrathinking",
   "version": "0.1.0",
   "minAppVersion": "0.7.0",
-  "description": "A companion for deliberate practice with Learning Path. This build checks companion compatibility.",
+  "description": "A companion for deliberate practice with Learning Path. Browse saved paths and unit context read-only.",
   "main": "main.js",
-  "backend": "backend.cjs"
+  "backend": "backend.cjs",
+  "styles": "styles.css"
 }

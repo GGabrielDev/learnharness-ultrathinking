@@ -14,7 +14,7 @@ const ready: CompanionDiagnostics = {
 function setup(load: () => Promise<CompanionDiagnostics>) {
   const { document } = parseHTML("<main></main>");
   const container = document.querySelector("main")! as unknown as HTMLElement;
-  let registeredView: PluginView | undefined;
+  const views = new Map<string, PluginView>();
   let check: (() => Promise<void>) | undefined;
   let widgetDisposals = 0;
   const registrations: string[] = [];
@@ -24,7 +24,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   const context = {
     signal: new AbortController().signal,
     registerView(view: PluginView) {
-      registeredView = view;
+      views.set(view.id, view);
       registrations.push(view.id);
       return () => { disposed.push(view.id); };
     },
@@ -35,7 +35,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
     },
     placeAction(entry: { id: string; location: string; actionId: string }) {
       assert.equal(entry.location, "sidebar");
-      assert.equal(entry.actionId, "open-diagnostics");
+      assert.equal(entry.actionId, "open-path-browser");
       registrations.push(entry.id);
       return () => { disposed.push(entry.id); };
     },
@@ -54,7 +54,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   };
   const unactivate = activate(context as unknown as PluginFrontendContext);
   const signal = new AbortController();
-  const unmount = registeredView!.mount(container, signal.signal) as () => void;
+  const unmount = views.get("diagnostics")!.mount(container, signal.signal) as () => void;
   return {
     container, unactivate, unmount, registrations, disposed,
     openView: () => { action?.(); return orders.open; }, abort: () => signal.abort(),
@@ -68,7 +68,7 @@ test("places a sidebar action, checks the reader, and can retry a failed request
     if (++calls === 1) throw new Error("internal backend details");
     return ready;
   });
-  assert.equal(view.openView(), "diagnostics");
+  assert.equal(view.openView(), "paths");
   assert.match(view.container.textContent ?? "", /Checking Learning Path/);
   await Promise.resolve();
   assert.match(view.container.textContent ?? "", /Could not reach the Ultrathinking backend/);

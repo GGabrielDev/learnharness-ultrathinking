@@ -7,7 +7,43 @@ import {
   createFileStoreIntegration,
   discoverLearningPathDataDirectory,
 } from "../vendor/learning-path/src/integration/reader.ts";
+import { DETAIL_LIMIT, PAGE_SIZE } from "./browser.ts";
+import type { BrowserChoice, BrowserRequest, BrowserResult, Preview, StoreFailure } from "./browser.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
+
+function failureStatus(error: unknown): StoreFailure {
+  if (error instanceof IntegrationError) {
+    switch (error.code) {
+      case "storeNotFound": return "missing";
+      case "unsupportedVersion": return "incompatible";
+      case "corruptRecord": return "corrupt";
+    }
+  }
+  return "unavailable";
+}
+
+function bounded(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  // If the boundary lands inside a surrogate pair, omit the whole character.
+  const end = limit - 1;
+  const split = (text.charCodeAt(end) & 0xfc00) === 0xdc00;
+  return text.slice(0, end - Number(split)) + "…";
+}
+
+function page(rows: readonly BrowserChoice[] | null, offset: number): BrowserResult {
+  if (!rows) return { status: "stale" };
+  return {
+    status: "list",
+    page: {
+      items: rows.slice(offset, offset + PAGE_SIZE).map(({ id, title }) => ({ id, title: bounded(title, 200) })),
+      total: rows.length,
+    },
+  };
+}
+
+function preview<T, U>(rows: readonly T[], project: (row: T) => U): Preview<U> {
+  return { items: rows.slice(0, DETAIL_LIMIT).map(project), total: rows.length };
+}
 
 export function openLearningPathBackend(pluginDirectory: string) {
   const integration = createFileStoreIntegration({
@@ -28,14 +64,49 @@ export function openLearningPathBackend(pluginDirectory: string) {
         const pathCount = integration.listPaths().length;
         return { ...base, status: pathCount === 0 ? "empty" : "ready", capabilities, pathCount };
       } catch (error) {
-        if (error instanceof IntegrationError) {
-          switch (error.code) {
-            case "storeNotFound": return failure("missing");
-            case "unsupportedVersion": return failure("incompatible");
-            case "corruptRecord": return failure("corrupt");
+        return failure(failureStatus(error));
+      }
+    },
+
+    browse(request: BrowserRequest): BrowserResult {
+      try {
+        switch (request.kind) {
+          // The upstream API reads full lists; only the projected page crosses RPC.
+          case "paths": return page(integration.listPaths(), request.offset);
+          case "modules": return page(integration.listModules(request.pathId), request.offset);
+          case "nodes": return page(integration.listNodes(request.pathId, request.moduleId), request.offset);
+          case "node": {
+            const { pathId, moduleId, nodeId } = request;
+            const node = integration.getNode(pathId, nodeId);
+            if (!node || node.moduleId !== moduleId) return { status: "stale" };
+            const errors = integration.listOpenErrors(pathId, nodeId);
+            const pivots = integration.listPendingPivots(pathId);
+            if (!errors || !pivots) return { status: "stale" };
+            const { reference, chapter, section, pages } = node.sourceAnchor;
+            return {
+              status: "node",
+              node: {
+                title: bounded(node.title, 200), goal: bounded(node.goal, 800),
+                type: node.type, progression: node.progression,
+                sourceAnchor: {
+                  reference: bounded(reference, 200),
+                  ...(chapter === undefined ? {} : { chapter: bounded(chapter, 160) }),
+                  ...(section === undefined ? {} : { section: bounded(section, 160) }),
+                  ...(pages === undefined ? {} : { pages: bounded(pages, 160) }),
+                },
+                errors: preview(errors, ({ category, summary }) => ({ category, summary: bounded(summary, 400) })),
+                pivots: preview(pivots.filter((pivot) => pivot.nodeId === nodeId), ({ proposalType, title, rationale }) => ({
+                  proposalType, title: bounded(title, 200), rationale: bounded(rationale, 400),
+                })),
+                sessions: preview(node.childSessions, ({ chatId, kind, label, createdAt }) => ({
+                  chatId, kind, label: bounded(label, 200), createdAt,
+                })),
+              },
+            };
           }
         }
-        return failure("unavailable");
+      } catch (error) {
+        return { status: failureStatus(error) };
       }
     },
   };
