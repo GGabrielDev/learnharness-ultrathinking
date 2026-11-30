@@ -22,6 +22,7 @@ export function parseRealArgs(argv) {
     evidence: argValue(argv, "--evidence"),
     pluginId: argValue(argv, "--plugin-id") ?? "learnharness-ultrathinking",
     planText: argValue(argv, "--plan-text"),
+    sessionId: argValue(argv, "--session-id"),
     resetCommand: argValue(argv, "--reset-command"),
     requireOffline: argv.includes("--require-offline"),
   };
@@ -29,6 +30,7 @@ export function parseRealArgs(argv) {
   if (missing.length) throw new Error(`real smoke requires ${missing.join(", ")}; no host or browser is guessed`);
   if (!/^https?:\/\//.test(options.baseUrl)) throw new Error("--base-url must be an http(s) URL");
   if (!options.pluginId || !/^[A-Za-z0-9._-]{1,128}$/.test(options.pluginId)) throw new Error("--plugin-id is invalid");
+  if (argv.includes("--session-id") && !/^[A-Za-z0-9_-]{1,128}$/.test(options.sessionId ?? "")) throw new Error("--session-id is invalid");
   return options;
 }
 
@@ -43,6 +45,7 @@ Required:
 Optional:
   --plugin-id ID       Plugin to select (default: learnharness-ultrathinking).
   --plan-text TEXT     Exact/partial saved-plan button text to open.
+  --session-id ID      Require navigation to this exact synthetic chat ID.
   --reset-command CMD  Explicit disposable reset command run after the browser pass.
   --require-offline    Fail unless the configured adapter proves offline state.
 
@@ -94,15 +97,8 @@ async function runReset(command) {
   return { configured: true, result: "passed" };
 }
 
-async function clickPlugin(page, pluginId) {
-  const candidates = [page.getByRole("button", { name: pluginId, exact: true }), page.getByText(pluginId, { exact: true })];
-  for (const candidate of candidates) {
-    if (await candidate.count()) {
-      await candidate.first().click();
-      return;
-    }
-  }
-  throw new Error(`could not find the ${pluginId} sidebar action`);
+async function clickPlugin(page) {
+  await page.getByRole("button", { name: "Ultrathinking", exact: true }).click({ timeout: 10_000 });
 }
 
 async function runBrowser(options, evidence) {
@@ -114,7 +110,7 @@ async function runBrowser(options, evidence) {
     const context = browser.contexts()[0] ?? await browser.newContext();
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(options.baseUrl, { waitUntil: "domcontentloaded", timeout: 20_000 });
-    await clickPlugin(page, options.pluginId);
+    await clickPlugin(page);
     const browserView = page.locator('section[aria-label="Learning Path browser"]');
     await browserView.waitFor({ state: "visible", timeout: 10_000 });
     evidence.assertions.push("plugin-view-visible");
@@ -123,7 +119,7 @@ async function runBrowser(options, evidence) {
     await plans.waitFor({ state: "visible", timeout: 10_000 });
     evidence.assertions.push("saved-plans-view-visible");
     const planButtons = plans.locator('section[aria-label="Practice plan list"] button');
-    if (!(await planButtons.count())) throw new Error("no saved practice plan is available; seed a synthetic plan before running real smoke");
+    await planButtons.first().waitFor({ state: "visible", timeout: 10_000 });
     const planButton = options.planText ? plans.getByRole("button", { name: new RegExp(options.planText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first() : planButtons.first();
     await planButton.click();
     const selected = plans.locator('section[aria-label="Selected practice plan"]');
@@ -131,7 +127,7 @@ async function runBrowser(options, evidence) {
     const sessions = selected.locator('section[aria-label="Native sessions for this plan"]');
     await sessions.waitFor({ state: "visible", timeout: 10_000 });
     await sessions.getByRole("button", { name: "Find linked sessions", exact: true }).click();
-    await sessions.getByText(/Teaching and Practice/).waitFor({ state: "visible", timeout: 10_000 });
+    await sessions.getByText("Session links checked.", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
     evidence.assertions.push("session-discovery-visible");
     evidence.sessionText = await sessions.innerText();
     const available = sessions.getByText(/Available/).first();
@@ -144,11 +140,13 @@ async function runBrowser(options, evidence) {
     evidence.assertions.push("forget-passed");
     await sessions.getByRole("button", { name: "Remember for this plan", exact: true }).first().click();
     await sessions.getByText("Session remembered for this plan.", { exact: true }).waitFor({ state: "visible", timeout: 10_000 });
-    const before = page.url();
-    await sessions.getByRole("button", { name: "Open session", exact: true }).first().click();
-    await page.waitForTimeout(500);
+    const origin = new URL(options.baseUrl).origin;
+    await sessions.getByRole("button", { name: /^Open session: / }).first().click();
+    await page.waitForURL((url) => url.origin === origin && (options.sessionId
+      ? url.pathname === `/chat/${options.sessionId}`
+      : /^\/chat\/[A-Za-z0-9_-]+$/.test(url.pathname)), { timeout: 10_000 });
     evidence.openedUrl = page.url();
-    evidence.assertions.push(evidence.openedUrl !== before ? "open-verified-session-passed" : "open-click-dispatched");
+    evidence.assertions.push("open-verified-session-passed");
     if (options.requireOffline) throw new Error("offline toggle is not configured; provide a disposable adapter command before using --require-offline");
     evidence.offline = "not-configured";
   } finally {

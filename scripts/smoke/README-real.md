@@ -8,7 +8,8 @@ npm run smoke:real -- \
   --browser /usr/bin/chromium \
   --evidence /tmp/ultrathinking-m4.json \
   --plugin-id learnharness-ultrathinking \
-  --plan-text "Synthetic objective"
+  --plan-text "Synthetic objective" \
+  --session-id m4-synthetic-chat
 ```
 
 The caller must first start a disposable LearnHarness instance whose `LH_DATA_DIR`
@@ -21,7 +22,8 @@ paths. It health-checks `/api/chats`, verifies the requested plugin is active vi
 - open the plugin view and saved plans;
 - discover linked sessions;
 - remember and forget an association;
-- re-remember and open a verified native session.
+- re-remember and open a verified native session. Pass `--session-id` to assert
+  the exact expected synthetic chat rather than any native chat route.
 
 `--browser` is either a Chromium executable path or a CDP endpoint. Playwright is
 an optional caller-side dependency; if it is unavailable, the command exits `2`
