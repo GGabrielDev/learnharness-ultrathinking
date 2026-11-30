@@ -94,6 +94,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     const controls = [actions, ...output.querySelectorAll("fieldset")];
     for (const field of controls) field.disabled = true;
     status.textContent = waiting;
+    let focusTarget: HTMLElement | undefined;
     try {
       const result = await ctx.call<ArtifactResult>(ARTIFACT_OPERATION, request);
       if (!options.live()) return;
@@ -103,7 +104,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
           void send({ kind: "critique", planId: request.planId, id: request.id, model, rubricId: CRITIQUE_RUBRIC.id }, "Requesting AI critique…", modelTarget);
         });
         modelTarget.replaceChildren(run);
-        run.focus();
+        focusTarget = run;
         status.textContent = "Configured model found. Request critique to send the saved artifact text.";
       } else if (result.status === "list") {
         renderList(request.planId, result.entries);
@@ -113,7 +114,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         status.textContent = savedMessages[request.kind] ?? "Artifact loaded.";
       } else {
         if (result.status === "model_unavailable" && request.kind === "critique" && modelTarget) {
-          renderModelCheck(modelTarget, request).focus();
+          focusTarget = renderModelCheck(modelTarget, request);
         }
         status.textContent = artifactStatusText[result.status === "model" ? "unavailable" : result.status];
       }
@@ -121,7 +122,10 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
       if (options.live()) status.textContent = artifactStatusText.unavailable;
     } finally {
       busy = false;
-      if (options.live()) for (const field of controls) field.disabled = false;
+      if (options.live()) {
+        for (const field of controls) field.disabled = false;
+        focusTarget?.focus();
+      }
     }
   }
 
