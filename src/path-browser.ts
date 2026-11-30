@@ -2,6 +2,9 @@ import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api"
 import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
+import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
+import type { PlanResult, PlanUnit } from "./practice.ts";
+import { planEditor } from "./practice-view.ts";
 
 function label(value: string): string {
   return value.replaceAll("_", " ");
@@ -33,6 +36,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     toolbar.append(
       button("Reload paths", () => { void loadPaths(0); }),
       button("Check connection", () => ctx.app.openView(DIAGNOSTICS_VIEW)),
+      button("Saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)),
     );
     const status = element("p");
     status.setAttribute("role", "status");
@@ -133,7 +137,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       clear(details);
       return request({ kind: "node", pathId, moduleId, nodeId }, (result) => {
         if (result.status !== "node") { explain(result); return; }
-        renderNode(result.node);
+        renderNode(result.node, { pathId, moduleId, nodeId });
         status.textContent = "Unit details loaded.";
       });
     }
@@ -154,7 +158,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       details.append(items);
     }
 
-    function renderNode(node: BrowserNode): void {
+    function renderNode(node: BrowserNode, unit: PlanUnit): void {
       const anchor = node.sourceAnchor;
       const source = [anchor.reference];
       if (anchor.chapter) source.push(`Chapter ${anchor.chapter}`);
@@ -182,6 +186,32 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
         }
       });
       if (node.sessions.total) details.append(element("p", "Linked sessions may have been removed from LearnHarness since they were linked."));
+      const panel = element("div");
+      const create = button("Create practice plan", () => {
+        if (!details.contains(panel) || create.disabled) return;
+        create.disabled = true;
+        const form = planEditor(document, {
+          initial: { objective: "", method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "" },
+          submitLabel: "Save practice plan",
+          live: () => live() && details.contains(form),
+          save: (fields) => ctx.call<PlanResult>(PRACTICE_OPERATION, { kind: "create", unit, fields }),
+          saved() {
+            const feedback = element("p", "Practice plan saved.");
+            feedback.setAttribute("role", "status");
+            panel.replaceChildren(feedback, button("View saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)));
+            create.disabled = false;
+            panel.querySelector("button")?.focus();
+          },
+          cancel() {
+            panel.replaceChildren();
+            create.disabled = false;
+            create.focus();
+          },
+        });
+        panel.replaceChildren(form);
+        form.querySelector("textarea")?.focus();
+      });
+      details.append(create, panel);
     }
 
     void loadPaths(0);

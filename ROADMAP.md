@@ -69,27 +69,42 @@ Do not add fields to Learning Path records.
 
 **Goal:** make the learner produce answers before receiving help.
 
-- Generate goal-specific retrieval prompts.
-- Support free recall, self-explanation, compare/contrast, and unlabelled transfer prompts.
-- Generate bounded drill sets for one node or a small interleaved set.
-- Store prompts, attempts, answers, feedback, and completion evidence locally.
-- Keep generated questions tied to the selected Learning Path unit and source anchor.
+- On learner request, generate one to three local template prompts in a saved
+  plan: free recall, self-explanation, compare/contrast, or unlabelled transfer.
+- Use the unit and goal as context for named formats. Transfer is a learner-made
+  case scaffold that does not name the target technique in the prompt. Store
+  stable path/unit IDs and a source anchor with every attempt.
+- Require every answer and learner-reported evidence before revealing the
+  format-specific self-check guide. Store prompts, answers, feedback, and
+  evidence in versioned attempt records without updating plan or curriculum
+  status. Saved attempts can be reopened and submitted without Learning Path.
 
-Use host inference only for explicit learner actions at first. Avoid automatic background model calls.
+This first slice does not call a model or assess correctness. AI-generated
+variants and interleaved sets are deferred; any future inference must be an
+explicit learner action rather than an automatic background call.
 
-**Exit criteria:** a learner can start, attempt, submit, and review a practice set with no silent path mutation or mastery claim.
+**Exit criteria:** a learner can start, attempt, submit, and review a practice
+set with no silent path mutation or mastery claim.
 
 ## Milestone 4 — linked native sessions
 
 **Goal:** use LearnHarness Teaching/Practice chats while preserving plugin ownership.
 
-- Add explicit actions to start or open a native session for a selected unit.
-- Use existing Learning Path child-session links when available.
-- Add companion instructions/tools only through supported LearnHarness SDK extension points.
-- If the host cannot expose a cross-plugin service, use a learner-visible handoff and stable IDs rather than private plugin calls.
-- Record the session ID as companion metadata; do not rewrite the native chat.
+- From a saved plan, explicitly discover Learning Path child-session links
+  for its unit, verify existence and kind through host session summaries, and
+  open a verified Teaching or Practice chat through the SDK.
+- Save or forget Ultrathinking-owned plan/session references. Preserve those
+  references when the curriculum provider is unavailable, but do not open an
+  unverified link.
+- Use a manual handoff through the host sidebar for native chat creation,
+  attachment, and return to the plan. The pinned SDK cannot create native
+  sessions or navigate into another plugin’s view. A dedicated return action
+  and tutor instructions/tools are deferred; this slice neither needs them nor
+  makes model calls.
 
-**Exit criteria:** a learner can move between the companion practice plan and a native session without duplicate or ambiguous ownership.
+**Exit criteria:** a learner can move between the companion practice plan and a
+verified native session without duplicate or ambiguous ownership, and see when
+saved links cannot be verified. No native or Learning Path data is modified.
 
 ## Milestone 5 — artifact submission and feedback provenance
 

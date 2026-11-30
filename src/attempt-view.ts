@@ -1,0 +1,157 @@
+import type { PluginFrontendContext } from "learnharness-plugin-api";
+import { ATTEMPT_LIMITS, ATTEMPT_OPERATION, PRACTICE_FORMATS, attemptStatusText } from "./attempt.ts";
+import type { AttemptRequest, AttemptResult, PracticeAttempt, PracticeFormat } from "./attempt.ts";
+import type { PracticePlan } from "./practice.ts";
+
+export function attemptPanel(ctx: PluginFrontendContext, document: Document,
+  options: { plan: () => PracticePlan; live: () => boolean }): HTMLElement {
+  function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+  function button(text: string, action: () => void): HTMLButtonElement {
+    const node = element("button", text);
+    node.type = "button";
+    node.addEventListener("click", () => { if (options.live() && !busy && panel.contains(node)) action(); });
+    return node;
+  }
+  function label(text: string, control: HTMLElement): HTMLLabelElement {
+    const node = element("label", text);
+    node.append(control);
+    return node;
+  }
+  function option(value: string, title: string): HTMLOptionElement {
+    const node = element("option", title);
+    node.value = value;
+    return node;
+  }
+  function textarea(max: number): HTMLTextAreaElement {
+    const field = element("textarea");
+    field.required = true;
+    field.maxLength = max;
+    field.rows = 3;
+    return field;
+  }
+
+  let busy = false;
+  const panel = element("section");
+  panel.setAttribute("aria-label", "Retrieval and drills");
+  const menu = element("fieldset");
+  const format = element("select");
+  for (const [key, value] of Object.entries(PRACTICE_FORMATS)) {
+    const entry = option(key, value);
+    entry.selected = key === "free_recall";
+    format.append(entry);
+  }
+  const count = element("select");
+  for (let n = 1; n <= ATTEMPT_LIMITS.items; n++) {
+    const entry = option(String(n), n === 1 ? "1 prompt" : `${n} prompts`);
+    entry.selected = n === (options.plan().method === "drill" ? ATTEMPT_LIMITS.items : 1);
+    count.append(entry);
+  }
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  const generate = button("Generate prompts", () => {
+    const plan = options.plan();
+    void request({ kind: "generate", planId: plan.id, revision: plan.revision,
+      format: format.value as PracticeFormat, count: Number(count.value) }, "Generating prompts…");
+  });
+  const history = button("View saved attempts", () => {
+    void request({ kind: "list", planId: options.plan().id }, "Reading saved attempts…");
+  });
+  menu.append(element("legend", "Retrieval and drills"), label("Practice format", format), label("Set size", count), generate, history);
+  panel.append(element("p", "Prompts and self-check guides use local templates, not AI. Nothing is generated until you choose Generate prompts."), menu, status, output);
+
+  async function request(input: AttemptRequest, waiting: string): Promise<void> {
+    if (!options.live() || busy) return;
+    busy = true;
+    menu.disabled = true;
+    const controls = [...output.querySelectorAll("fieldset")];
+    for (const field of controls) field.disabled = true;
+    status.textContent = waiting;
+    try {
+      const result = await ctx.call<AttemptResult>(ATTEMPT_OPERATION, input);
+      if (!options.live()) return;
+      if (result.status === "attempt") {
+        renderAttempt(result.attempt);
+        status.textContent = input.kind === "submit" ? "Attempt and evidence saved." : "Attempt loaded.";
+      } else if (result.status === "list") {
+        renderList(result.entries, input.planId);
+        status.textContent = result.entries.length ? "Saved attempts loaded." : "No saved attempts yet.";
+      } else status.textContent = attemptStatusText[result.status];
+    } catch {
+      if (options.live()) status.textContent = attemptStatusText.unavailable;
+    } finally {
+      busy = false;
+      if (options.live()) {
+        menu.disabled = false;
+        for (const field of controls) field.disabled = false;
+      }
+    }
+  }
+
+  function renderList(entries: Extract<AttemptResult, { status: "list" }>["entries"], planId: string): void {
+    output.replaceChildren();
+    if (!entries.length) return;
+    const list = element("ul");
+    for (const entry of entries) {
+      const item = element("li");
+      if (entry.status === "attempt") {
+        const { id, format, state, createdAt } = entry.summary;
+        item.append(button(`${PRACTICE_FORMATS[format]} · ${state} · ${createdAt.slice(0, 16).replace("T", " ")} UTC`, () => {
+          void request({ kind: "get", planId, id }, "Reading attempt…");
+        }));
+      } else item.textContent = `${entry.id}: ${attemptStatusText[entry.status]}`;
+      list.append(item);
+    }
+    output.append(list);
+  }
+
+  function renderAttempt(attempt: PracticeAttempt): void {
+    const heading = element("h4", PRACTICE_FORMATS[attempt.format]);
+    heading.tabIndex = -1;
+    output.replaceChildren(heading);
+    heading.focus();
+    if (attempt.format !== "transfer" || attempt.state === "submitted") {
+      const { reference, chapter, section, pages } = attempt.sourceAnchor;
+      output.append(element("p", `Source anchor: ${[reference, chapter && `Chapter ${chapter}`, section && `Section ${section}`, pages && `Pages ${pages}`].filter(Boolean).join(" · ")}`));
+    }
+    if (attempt.state === "submitted") {
+      const completed = element("ol");
+      attempt.prompts.forEach((prompt, index) => {
+        const item = element("li");
+        item.append(element("p", prompt), element("p", attempt.answers[index]));
+        completed.append(item);
+      });
+      output.append(completed, element("h4", "Learner-reported evidence"), element("p", attempt.evidence),
+        element("h4", "Template feedback (self-check, not a grade)"), element("p", attempt.feedback));
+      return;
+    }
+    const form = element("form");
+    const fields = element("fieldset");
+    const answers = attempt.prompts.map((prompt, index) => {
+      const field = textarea(ATTEMPT_LIMITS.answer);
+      fields.append(label(`${index + 1}. ${prompt}`, field));
+      return field;
+    });
+    const evidence = textarea(ATTEMPT_LIMITS.evidence);
+    fields.append(label("Completion evidence — what did you produce or check?", evidence));
+    const submit = element("button", "Submit attempt and show self-check");
+    submit.type = "submit";
+    fields.append(submit);
+    form.append(fields);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!options.live() || busy || !output.contains(form)) return;
+      if (answers.some((answer) => !answer.value.trim()) || !evidence.value.trim()) {
+        status.textContent = attemptStatusText.invalid;
+        return;
+      }
+      void request({ kind: "submit", planId: attempt.planId, id: attempt.id, answers: answers.map(({ value }) => value), evidence: evidence.value }, "Saving attempt…");
+    });
+    output.append(form);
+  }
+  return panel;
+}

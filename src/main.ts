@@ -3,6 +3,8 @@ import { BROWSER_VIEW, DIAGNOSTICS_VIEW } from "./browser.ts";
 import { DIAGNOSTICS_OPERATION, storeStatusText } from "./diagnostics.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
 import { mountPathBrowser } from "./path-browser.ts";
+import { PRACTICE_VIEW } from "./practice.ts";
+import { mountPracticePlans } from "./practice-view.ts";
 
 const ACTION = "open-path-browser";
 
@@ -68,6 +70,7 @@ function mountDiagnostics(ctx: PluginFrontendContext): PluginView["mount"] {
 export function activate(ctx: PluginFrontendContext): () => void {
   const disposers = [
     ctx.registerView({ id: BROWSER_VIEW, name: "Ultrathinking", mount: mountPathBrowser(ctx) }),
+    ctx.registerView({ id: PRACTICE_VIEW, name: "Saved practice plans", mount: mountPracticePlans(ctx) }),
     ctx.registerView({ id: DIAGNOSTICS_VIEW, name: "Ultrathinking diagnostics", mount: mountDiagnostics(ctx) }),
     ctx.registerAction({ id: ACTION, name: "Ultrathinking", run: () => ctx.app.openView(BROWSER_VIEW) }),
     ctx.placeAction({ id: "ultrathinking-sidebar", actionId: ACTION, location: "sidebar" }),
