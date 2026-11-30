@@ -1,4 +1,5 @@
 import type { PluginBackendContext } from "learnharness-plugin-api";
+import { registerArtifactReviews } from "./artifact-service.ts";
 import { ATTEMPT_OPERATION, readAttemptRequest } from "./attempt.ts";
 import type { AttemptResult } from "./attempt.ts";
 import { openAttemptStore } from "./attempt-store.ts";
@@ -91,7 +92,9 @@ export function activate(ctx: PluginBackendContext): () => void {
     }
   });
   const disposeSessions = registerPlanSessions(ctx, practice, provider);
+  const disposeArtifacts = registerArtifactReviews(ctx, practice);
   return () => {
+    disposeArtifacts();
     disposeSessions();
     disposeAttempts();
     disposePractice();

@@ -2,7 +2,8 @@
 
 Ultrathinking is a LearnHarness companion for deliberate practice around an
 existing Learning Path. Browse the curriculum read-only, then create and edit
-manual practice plans and run retrieval drills in Ultrathinking. The browser uses the documented [Learning Path Companion
+manual practice plans, run retrieval drills, and review learner artifacts in
+Ultrathinking. The browser uses the documented [Learning Path Companion
 API v1](https://github.com/kerr-mwv/learning-path-plugin/blob/v1.0.0/docs/companion-api.md).
 
 ## Build and check
@@ -99,7 +100,7 @@ Up to 100 attempts per plan are stored atomically in Ultrathinking's own
 `data/attempts/<planId>/<attemptId>.json`, with path/unit IDs and a source-anchor
 snapshot. There are no model calls, background jobs, schedules, or writes to
 Learning Path or native sessions. See the [fixture smoke harness](scripts/smoke/README.md)
-for the M0–M4 checks and live-verification limits.
+for the M0–M5 checks and live-verification limits.
 
 ## Native sessions from a saved practice plan
 
@@ -127,7 +128,36 @@ in the host sidebar and use the controls for the plan’s unit. Return via
 opening this plugin’s own view, but this release uses that manual return flow
 rather than adding chat-level return actions or tutor instructions/tools.
 
+## Artifacts and feedback
+
+In a saved plan, choose **New text artifact** under **Artifacts and feedback**.
+Paste your work (up to 8,000 characters) and describe what you produced, tried,
+or observed. The evidence note is your account, not an independent verification.
+**View saved artifacts** reopens submissions, even when Learning Path is offline.
+Saved submissions are immutable; use a new submission for a revised version.
+
+- **Record non-AI feedback** lets you enter one item each from a human, an
+  environment (such as a test runner), and an audience. Name the source of the
+  feedback and provide your interpretation before saving. Ultrathinking does not
+  verify the source or run the work itself.
+- For AI critique, read the displayed rubric, then **Check configured model**
+  to look up the LearnHarness conversation default without calling a model.
+  Only **Request AI critique with …** sends the saved artifact text and rubric
+  instructions to that model and may incur cost. The evidence note, plan, and
+  other feedback are not sent. Don't request critique for sensitive text. There
+  is no fallback model, tool use, or automatic retry. Only a complete, usable
+  response is saved, once per artifact. After reading it, use **Save AI critique
+  interpretation** to finish the review. A saved response without interpretation
+  is marked pending, including after restart.
+
+Ultrathinking keeps up to 25 artifact submissions per plan in
+`data/artifacts/<planId>/<artifactId>.json` and stores feedback and its provenance
+separately in `data/artifact-feedback/<planId>/<artifactId>.json`. Both records
+are versioned and written atomically. A critique is not performance evidence
+or a mastery judgment. Artifact actions do not change the plan's attempt
+status, Learning Path progression, or native sessions.
+
 ## Roadmap
 
-See [ROADMAP.md](ROADMAP.md). Model-generated variants, interleaved sets across
-units, and AI feedback are not part of this build.
+See [ROADMAP.md](ROADMAP.md). Model-generated drill variants and interleaved
+sets across units are not part of this build.
