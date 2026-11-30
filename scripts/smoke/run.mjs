@@ -12,10 +12,9 @@ import { SESSION_OPERATION } from "../../src/sessions.ts";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--real-url")) {
-  console.error("smoke: real-host mode is intentionally unavailable until an explicit disposable LearnHarness adapter is supplied; no live result claimed.");
-  process.exit(2);
-}
-if (!argv.includes("--fixture-only")) {
+  const { runReal } = await import("./real.mjs");
+  process.exit(await runReal(argv.filter((value) => value !== "--real-url")));
+} else if (!argv.includes("--fixture-only")) {
   console.error("smoke: pass --fixture-only for the deterministic fixture mode.");
   process.exit(2);
 }
