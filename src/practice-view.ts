@@ -3,6 +3,7 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
+import { sessionPanel } from "./session-view.ts";
 
 const labels: Record<PlanFields["method"] | PlanFields["attemptStatus"] | PlanFields["feedbackSource"], string> = {
   retrieval: "Retrieval", drill: "Drill", direct_practice: "Direct practice", other: "Other",
@@ -210,8 +211,9 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
         },
       });
       const attempts = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(attempts) });
+      const sessions = sessionPanel(ctx, document, id, () => live() && editor.contains(sessions));
       editor.append(element(document, "h3", plan.unitTitle),
-        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts);
+        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions);
     }
 
     void loadList(0);

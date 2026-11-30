@@ -12,6 +12,8 @@ import type { BrowserChoice, BrowserRequest, BrowserResult, Preview, StoreFailur
 import type { CompanionDiagnostics } from "./diagnostics.ts";
 import type { SourceAnchor } from "./attempt.ts";
 import type { PlanUnit } from "./practice.ts";
+import { isNativeChatId } from "./sessions.ts";
+import type { SessionLink } from "./sessions.ts";
 
 function failureStatus(error: unknown): StoreFailure {
   if (error instanceof IntegrationError) {
@@ -94,6 +96,21 @@ export function openLearningPathBackend(pluginDirectory: string) {
         const node = integration.getNode(pathId, nodeId);
         return node ? { status: "unit", title: bounded(node.title, 200), sourceAnchor: projectSourceAnchor(node.sourceAnchor) }
           : { status: "stale" };
+      } catch {
+        return { status: "provider_unavailable" };
+      }
+    },
+
+    linkedSessions(pathId: string, nodeId: string): { status: "ready"; links: readonly SessionLink[] }
+      | { status: "unit_missing" | "provider_unavailable" } {
+      try {
+        const node = integration.getNode(pathId, nodeId);
+        if (!node) return { status: "unit_missing" };
+        const links = new Map<string, SessionLink>();
+        for (const { chatId, kind, label } of node.childSessions) {
+          if (isNativeChatId(chatId) && !links.has(chatId)) links.set(chatId, { chatId, kind, label: bounded(label, 200) });
+        }
+        return { status: "ready", links: [...links.values()] };
       } catch {
         return { status: "provider_unavailable" };
       }
