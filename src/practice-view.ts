@@ -1,4 +1,5 @@
 import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api";
+import { artifactPanel } from "./artifact-view.ts";
 import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
@@ -212,8 +213,9 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
       });
       const attempts = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(attempts) });
       const sessions = sessionPanel(ctx, document, id, () => live() && editor.contains(sessions));
+      const artifacts = artifactPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(artifacts) });
       editor.append(element(document, "h3", plan.unitTitle),
-        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions);
+        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions, artifacts);
     }
 
     void loadList(0);

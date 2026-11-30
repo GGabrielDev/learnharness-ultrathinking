@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ARTIFACT_OPERATION } from "../../src/artifacts.ts";
 import { ATTEMPT_OPERATION } from "../../src/attempt.ts";
 import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
@@ -36,12 +37,15 @@ node.pivotSuggestions = [{ id: "smoke-pivot", status: "pending", proposalType: "
 node.childSessions = [{ chatId: "smoke-chat", kind: "teaching", label: "Synthetic chat", createdAt: fixture.path.updatedAt }];
 const paths = path.join(learningData, "paths");
 fs.mkdirSync(paths, { recursive: true });
-fs.writeFileSync(path.join(paths, `${pathId}.json`), JSON.stringify({ schemaVersion: 1, revision: 1, path: fixture.path }));
+const pathFile = path.join(paths, `${pathId}.json`);
+const pathBytes = JSON.stringify({ schemaVersion: 1, revision: 1, path: fixture.path });
+fs.writeFileSync(pathFile, pathBytes);
 const operations = new Map();
 controller = new AbortController();
 let nativeSessions = [{ id: "smoke-chat", kind: "teach" }];
 const context = { directory: pluginDirectory, dataDirectory: pluginData, signal: controller.signal,
   learning: { listSessions: () => nativeSessions },
+  get inference() { assert.fail("Fixture smoke must not access inference"); },
   handle(name, handler) { operations.set(name, handler); return () => operations.delete(name); },
 };
 const call = (name, input) => operations.get(name)(input);
@@ -81,6 +85,17 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const attemptKey = { planId, id: pending.attempt.id };
   assert.equal(call(ATTEMPT_OPERATION, { kind: "submit", ...attemptKey, answers: ["Only one answer"], evidence: "Partial" }).status, "invalid");
   assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), pending);
+  const artifactDraft = { kind: "submit", planId, revision: updated.plan.revision,
+    title: "Synthetic report", text: "  Example of using a counter\n", evidence: "I wrote one example." };
+  assert.deepEqual(await call(ARTIFACT_OPERATION, { ...artifactDraft, evidence: " " }), { status: "invalid" });
+  const artifact = await call(ARTIFACT_OPERATION, artifactDraft);
+  assert.equal(artifact.status, "artifact");
+  assert.equal(artifact.artifact.nodeId, node.id);
+  assert.equal(artifact.artifact.text, artifactDraft.text);
+  assert.deepEqual(artifact.feedback, { status: "ready", entries: [] });
+  const artifactKey = { planId, id: artifact.artifact.id };
+  assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
+  assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), updated);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
   const offlineSessions = call(SESSION_OPERATION, sessionList);
   assert.equal(offlineSessions.status, "list");
@@ -100,12 +115,23 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.deepEqual(completed.attempt.answers, answers);
   assert.equal(completed.attempt.evidence, evidence);
   assert.match(completed.attempt.feedback, /^Self-check:/);
+  assert.deepEqual(await call(ARTIFACT_OPERATION, { kind: "get", ...artifactKey }), artifact);
+  const manual = { kind: "manual", ...artifactKey, provenance: "environment", attribution: "Test runner",
+    text: "One synthetic check passed", interpretation: "Try more cases." };
+  assert.deepEqual(await call(ARTIFACT_OPERATION, { ...manual, provenance: "ai" }), { status: "invalid" });
+  const reviewed = await call(ARTIFACT_OPERATION, manual);
+  assert.equal(reviewed.status, "artifact");
+  assert.deepEqual(reviewed.artifact, artifact.artifact);
+  assert.equal(reviewed.feedback.entries[0]?.provenance, "environment");
+  assert.equal(reviewed.feedback.entries[0]?.interpretation, manual.interpretation);
   dispose(); dispose = activate(context);
   assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), completed);
+  assert.deepEqual(await call(ARTIFACT_OPERATION, { kind: "get", ...artifactKey }), reviewed);
+  assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), offlineUpdated);
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-separate-evidence-feedback-offline-restart"] }, null, 2));
 } finally {
   try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }

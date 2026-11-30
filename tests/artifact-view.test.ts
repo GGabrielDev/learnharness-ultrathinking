@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseHTML } from "linkedom";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
+import { ARTIFACT_OPERATION, CRITIQUE_RUBRIC } from "../src/artifacts.ts";
+import type { Artifact, ArtifactRequest, ArtifactResult } from "../src/artifacts.ts";
+import { PRACTICE_OPERATION } from "../src/practice.ts";
+import type { PlanRequest, PracticePlan } from "../src/practice.ts";
+import { mountPracticePlans } from "../src/practice-view.ts";
+
+const now = "2026-01-15T10:00:00.000Z";
+const plan: PracticePlan = { id: "f0c5196b-d169-4969-a57f-e283fb62f213", schemaVersion: 1, revision: 2,
+  pathId: "path", nodeId: "unit", unitTitle: "Synthetic unit", objective: "Produce one example", method: "direct_practice",
+  attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "", createdAt: now, updatedAt: now };
+const artifact: Artifact = { schemaVersion: 1, id: "a0c5196b-d169-4969-a57f-e283fb62f213", planId: plan.id,
+  planRevision: plan.revision, pathId: plan.pathId, nodeId: plan.nodeId, createdAt: now, title: "Sample artifact",
+  text: "  <script>not markup</script>\n", evidence: "I tested one input." };
+const key = { planId: plan.id, id: artifact.id };
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+const model = { provider: "fake-provider", id: "fake-model" };
+type Detail = Extract<ArtifactResult, { status: "artifact" }>;
+
+async function setup(response: (request: ArtifactRequest) => ArtifactResult | Promise<ArtifactResult>) {
+  const calls: ArtifactRequest[] = [];
+  const { document, Event } = parseHTML("<main></main>");
+  const container = document.querySelector("main")! as unknown as HTMLElement;
+  const context = {
+    signal: new AbortController().signal,
+    async call(operation: string, input: PlanRequest | ArtifactRequest) {
+      if (operation === ARTIFACT_OPERATION) {
+        const request = input as ArtifactRequest;
+        calls.push(request);
+        return response(request);
+      }
+      assert.equal(operation, PRACTICE_OPERATION);
+      assert.ok(input.kind === "list" || input.kind === "get");
+      return input.kind === "list" ? { status: "list", total: 1, entries: [{ status: "plan", summary: plan }] } : { status: "plan", plan };
+    },
+  } as unknown as PluginFrontendContext;
+  const unmount = mountPracticePlans(context)(container, new AbortController().signal) as () => void;
+  const findButton = (text: string) => [...container.querySelectorAll("button")].find((node) => node.textContent?.startsWith(text));
+  const click = async (text: string) => { const button = findButton(text); assert.ok(button, text); button.click(); await tick(); };
+  await tick();
+  await click(plan.objective);
+  const panel = container.querySelector<HTMLElement>('[aria-label="Artifacts and feedback"]')!;
+  assert.ok(panel);
+  return { panel, click, findButton, calls, unmount,
+    form(legend: string) {
+      const form = [...panel.querySelectorAll("form")].find((item) => item.querySelector("legend")?.textContent === legend);
+      assert.ok(form, legend);
+      return form;
+    },
+    submit(form: HTMLFormElement) { form.dispatchEvent(new Event("submit", { cancelable: true }) as unknown as globalThis.Event); },
+  };
+}
+
+test("saved-plan UI separates artifact evidence, manually attributed feedback, and explicitly requested AI critique", async () => {
+  let detail: Detail = { status: "artifact", artifact, feedback: { status: "ready", entries: [] } };
+  const human = { provenance: "human" as const, attribution: "Peer reviewer", text: "Show a second input.", interpretation: "I will add one.", createdAt: now };
+  const ai = { provenance: "ai" as const, model, rubric: CRITIQUE_RUBRIC, text: "Try an edge case.", interpretation: null, createdAt: now };
+  const ui = await setup((request) => {
+    switch (request.kind) {
+      case "list": return { status: "list", entries: [{ status: "artifact", summary: { id: artifact.id, title: artifact.title, createdAt: now } }] };
+      case "submit": case "get": return detail;
+      case "manual": return detail = { ...detail, feedback: { status: "ready", entries: [human] } };
+      case "model": return { status: "model", model };
+      case "critique": return detail = { ...detail, feedback: { status: "ready", entries: [human, ai] } };
+      case "interpret": return detail = { ...detail, feedback: { status: "ready", entries: [human, { ...ai, interpretation: request.interpretation }] } };
+    }
+  });
+  try {
+    assert.deepEqual(ui.calls, []);
+    assert.match(ui.panel.textContent ?? "", /Neither AI critique nor recorded feedback verifies performance or mastery/);
+    await ui.click("New text artifact");
+    const submission = ui.form("Submission");
+    const [title, text, evidence] = submission.querySelectorAll("textarea");
+    assert.ok(title && text && evidence);
+    title.value = artifact.title;
+    text.value = artifact.text;
+    ui.submit(submission);
+    assert.deepEqual(ui.calls, []);
+    evidence.value = artifact.evidence;
+    ui.submit(submission); ui.submit(submission); await tick();
+    assert.deepEqual(ui.calls, [{ kind: "submit", planId: plan.id, revision: plan.revision, title: artifact.title, text: artifact.text, evidence: artifact.evidence }]);
+    assert.equal(ui.panel.querySelector("pre")?.textContent, artifact.text);
+    assert.equal(ui.panel.querySelector("script"), null);
+    assert.match(ui.panel.textContent ?? "", /Learner-reported evidence.*I tested one input/);
+    assert.ok(ui.panel.textContent?.includes(CRITIQUE_RUBRIC.text));
+    assert.equal(ui.findButton("Request AI critique"), undefined);
+
+    const manual = ui.form("Record non-AI feedback");
+    const select = manual.querySelector("select")!;
+    assert.deepEqual([...select.querySelectorAll("option")].map(({ value }) => value), ["", "human", "environment", "audience"]);
+    [...select.querySelectorAll("option")].find(({ value }) => value === "human")!.selected = true;
+    const [attribution, feedback, reflection] = manual.querySelectorAll("textarea");
+    assert.ok(attribution && feedback && reflection);
+    attribution.value = human.attribution;
+    feedback.value = human.text;
+    ui.submit(manual);
+    assert.equal(ui.calls.length, 1);
+    reflection.value = human.interpretation;
+    ui.submit(manual); await tick();
+    assert.deepEqual(ui.calls[1], { kind: "manual", ...key, provenance: "human", attribution: human.attribution,
+      text: human.text, interpretation: human.interpretation });
+    assert.match(ui.panel.textContent ?? "", /Human feedback \(learner-recorded\).*Peer reviewer/);
+
+    await ui.click("Check configured model");
+    assert.deepEqual(ui.calls[2], { kind: "model", ...key });
+    assert.ok(ui.panel.textContent?.includes(CRITIQUE_RUBRIC.text));
+    assert.match(ui.panel.textContent ?? "", /may incur cost/);
+    await ui.click("Request AI critique with fake-provider / fake-model");
+    assert.deepEqual(ui.calls[3], { kind: "critique", ...key, model, rubricId: CRITIQUE_RUBRIC.id });
+    assert.match(ui.panel.textContent ?? "", /AI critique — not performance evidence.*Try an edge case.*Review pending/);
+    const interpretation = ui.form("Interpret AI critique");
+    ui.submit(interpretation); await tick();
+    assert.equal(ui.calls.length, 4);
+    interpretation.querySelector("textarea")!.value = "I will check that claim myself.";
+    ui.submit(interpretation); await tick();
+    assert.deepEqual(ui.calls[4], { kind: "interpret", ...key, interpretation: "I will check that claim myself." });
+    await ui.click("View saved artifacts");
+    await ui.click(artifact.title);
+    assert.match(ui.panel.textContent ?? "", /Learner interpretation: I will check that claim myself/);
+    assert.doesNotMatch(ui.panel.textContent ?? "", /Review pending/);
+    assert.deepEqual(ui.calls.map(({ kind }) => kind), ["submit", "manual", "model", "critique", "interpret", "list", "get"]);
+  } finally { ui.unmount(); }
+});
+
+test("a failed critique can be retried explicitly, and a late response cannot render into a closed plan", async () => {
+  let release!: (result: ArtifactResult) => void;
+  const pending = new Promise<ArtifactResult>((resolve) => { release = resolve; });
+  let requests = 0;
+  const ui = await setup((request) => {
+    if (request.kind === "submit") return { status: "artifact", artifact, feedback: { status: "ready", entries: [] } };
+    if (request.kind === "model") return { status: "model", model };
+    assert.equal(request.kind, "critique");
+    return ++requests === 1 ? { status: "critique_failed" } : pending;
+  });
+  await ui.click("New text artifact");
+  const form = ui.form("Submission");
+  for (const field of form.querySelectorAll("textarea")) field.value = "Synthetic text";
+  ui.submit(form); await tick();
+  await ui.click("Check configured model");
+  await ui.click("Request AI critique");
+  assert.match(ui.panel.textContent ?? "", /No AI feedback was saved/);
+  assert.equal(ui.panel.querySelectorAll("form").length, 1);
+  const request = ui.findButton("Request AI critique")!;
+  request.click(); request.click();
+  assert.equal(requests, 2);
+  ui.unmount();
+  release({ status: "artifact", artifact: { ...artifact, title: "Late result" }, feedback: { status: "ready", entries: [] } });
+  await tick();
+  assert.doesNotMatch(ui.panel.textContent ?? "", /Late result/);
+});
