@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import { ARTIFACT_OPERATION, CRITIQUE_RUBRIC } from "../src/artifacts.ts";
+import { ARTIFACT_OPERATION, CRITIQUE_RUBRIC, artifactStatusText } from "../src/artifacts.ts";
 import type { Artifact, ArtifactRequest, ArtifactResult } from "../src/artifacts.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
@@ -172,6 +172,23 @@ test("restores focus to newly rendered artifact action controls only after the b
     probe.focus();
     assert.throws(() => assertFocusedEnabled("Disabled probe"), /focused while its fieldset was disabled/);
   } finally { ui.unmount(); }
+});
+
+test("shows actionable status text when the Learning Path reference is stale or unavailable", async () => {
+  for (const status of ["stale", "provider_unavailable"] as const) {
+    const ui = await setup((request) => {
+      if (request.kind === "submit") return { status };
+      assert.fail(request.kind);
+    });
+    try {
+      await ui.click("New text artifact");
+      const form = ui.form("Submission");
+      for (const field of form.querySelectorAll("textarea")) field.value = "Synthetic text";
+      ui.submit(form); await tick();
+      assert.equal(ui.panel.querySelector('[role="status"]')?.textContent, artifactStatusText[status]);
+      assert.match(ui.panel.textContent ?? "", status === "stale" ? /no longer exists.*Create a plan/ : /unavailable or unreadable.*try again/);
+    } finally { ui.unmount(); }
+  }
 });
 
 test("a failed critique can be retried explicitly, and a late response cannot render into a closed plan", async () => {

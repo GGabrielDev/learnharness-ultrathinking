@@ -2,6 +2,7 @@ import type { PluginBackendContext } from "learnharness-plugin-api";
 import { openArtifactStore } from "./artifact-store.ts";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, CRITIQUE_RUBRIC, readArtifactRequest, readCritiqueModel } from "./artifacts.ts";
 import type { Artifact, ArtifactKey, ArtifactRequest, ArtifactResult, Feedback, FeedbackRecord } from "./artifacts.ts";
+import type { openLearningPathBackend } from "./learning-path.ts";
 import type { openPracticeStore } from "./practice-store.ts";
 import type { PlanResult } from "./practice.ts";
 import type { RecordRead } from "./record-files.ts";
@@ -21,7 +22,8 @@ function unpackFeedback(stored: RecordRead<FeedbackRecord>): UnpackedFeedback {
   return { status: "ready", entries: stored.record.entries, create: false };
 }
 
-export function registerArtifactReviews(ctx: PluginBackendContext, plans: ReturnType<typeof openPracticeStore>): () => void {
+export function registerArtifactReviews(ctx: PluginBackendContext, plans: ReturnType<typeof openPracticeStore>,
+  provider: ReturnType<typeof openLearningPathBackend>): () => void {
   const store = openArtifactStore(ctx.dataDirectory);
   const activation = new AbortController();
   const activeSignal = AbortSignal.any([activation.signal, ctx.signal]);
@@ -30,6 +32,11 @@ export function registerArtifactReviews(ctx: PluginBackendContext, plans: Return
   async function configuredModel() {
     const catalog = await ctx.inference.catalog();
     return readCritiqueModel(catalog.defaults?.model);
+  }
+
+  function referenceFailure(pathId: string, nodeId: string) {
+    const unit = provider.artifactUnit(pathId, nodeId);
+    return unit.status === "current" ? null : { status: unit.status } as const;
   }
 
   function load(key: ArtifactKey) {
@@ -51,6 +58,8 @@ export function registerArtifactReviews(ctx: PluginBackendContext, plans: Return
     if (critiquing) return { status: "busy" };
     critiquing = true;
     try {
+      const reference = referenceFailure(artifact.pathId, artifact.nodeId);
+      if (reference) return reference;
       // No implicit fallback and no send if the model the learner saw is no longer configured.
       const model = await configuredModel().catch(() => null);
       if (!model || activeSignal.aborted || model.provider !== request.model.provider || model.id !== request.model.id) {
@@ -69,6 +78,9 @@ export function registerArtifactReviews(ctx: PluginBackendContext, plans: Return
       }
       const before = current();
       if (before.status !== "ready") return before;
+      // Re-read immediately before the paid request in case the reference changed during the catalog lookup.
+      const latestReference = referenceFailure(artifact.pathId, artifact.nodeId);
+      if (latestReference) return latestReference;
       const signal = AbortSignal.any([activeSignal, AbortSignal.timeout(TIMEOUT_MS)]);
       const critique = await ctx.inference.complete({
         model, purpose: "user", signal,
@@ -104,7 +116,10 @@ export function registerArtifactReviews(ctx: PluginBackendContext, plans: Return
         const result = plans.get(request.planId);
         if (result.status !== "plan") return { status: planFailure(result) };
         if (request.kind === "list") return store.list(result.plan);
-        return request.revision === result.plan.revision ? store.submit(result.plan, request) : { status: "conflict" };
+        if (request.revision !== result.plan.revision) return { status: "conflict" };
+        const reference = referenceFailure(result.plan.pathId, result.plan.nodeId);
+        if (reference) return reference;
+        return store.submit(result.plan, request);
       }
       const saved = load(request);
       if (saved.status !== "artifact") return { status: saved.status };
@@ -132,7 +147,7 @@ export function registerArtifactReviews(ctx: PluginBackendContext, plans: Return
         return model && !activeSignal.aborted ? { status: "model", model } : { status: "model_unavailable" };
       }
       if (request.kind !== "critique") return { status: "invalid" };
-      return critiqueArtifact(request, artifact);
+      return await critiqueArtifact(request, artifact);
     } catch {
       return { status: "unavailable" };
     }

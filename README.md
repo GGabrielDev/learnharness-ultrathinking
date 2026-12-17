@@ -135,6 +135,11 @@ Paste your work (up to 8,000 characters) and describe what you produced, tried,
 or observed. The evidence note is your account, not an independent verification.
 **View saved artifacts** reopens submissions, even when Learning Path is offline.
 Saved submissions are immutable; use a new submission for a revised version.
+**New text artifact** re-reads the plan's path and node in Learning Path before
+saving. A missing reference is rejected as stale and an unavailable or
+unreadable Learning Path provider as unavailable, without saving an artifact;
+create a plan from a current unit to submit after a reference is deleted, or
+restore Learning Path and try again when the provider is unavailable.
 
 - **Record non-AI feedback** lets you enter one item each from a human, an
   environment (such as a test runner), and an audience. Name the source of the
@@ -143,12 +148,16 @@ Saved submissions are immutable; use a new submission for a revised version.
 - For AI critique, read the displayed rubric, then **Check configured model**
   to look up the LearnHarness conversation default without calling a model.
   Only **Request AI critique with …** sends the saved artifact text and rubric
-  instructions to that model and may incur cost. The evidence note, plan, and
-  other feedback are not sent. Don't request critique for sensitive text. There
-  is no fallback model, tool use, or automatic retry. Only a complete, usable
-  response is saved, once per artifact. After reading it, use **Save AI critique
-  interpretation** to finish the review. A saved response without interpretation
-  is marked pending, including after restart.
+  instructions to that model and may incur cost. Immediately before sending,
+  Ultrathinking re-reads the plan's path and node through the read-only Learning
+  Path provider; a stale reference or unavailable provider blocks the request
+  before any model call. The evidence note, plan, and other feedback are not
+  sent. Don't request critique for sensitive text. There is no fallback model,
+  tool use, or automatic retry. Only a complete, usable response is saved, once
+  per artifact. After reading it, use **Save AI critique interpretation** to
+  finish the review. Recording manual feedback and saving an interpretation use
+  only saved Ultrathinking records and remain available offline. A saved
+  response without interpretation is marked pending, including after restart.
 
 Ultrathinking keeps up to 25 artifact submissions per plan in
 `data/artifacts/<planId>/<artifactId>.json` and stores feedback and its provenance
@@ -157,11 +166,13 @@ are versioned and written atomically. A critique is not performance evidence
 or a mastery judgment. Artifact actions do not change the plan's attempt
 status, Learning Path progression, or native sessions.
 
-Saved plans remain usable for submitting artifacts, recording manual feedback,
-and requesting opt-in AI critique even when Learning Path is offline or the
-referenced path or node has been removed. This offline boundary is deliberate:
-M5 reads only Ultrathinking's saved plan and artifact records, not Learning Path
-snapshots, and it never modifies Learning Path.
+Existing saved artifacts, artifact listing, manual feedback, and AI critique
+interpretation remain available when Learning Path is offline or the referenced
+path or node has been removed. New artifact submissions and AI critique
+requests are distinct: they re-read the plan's referenced path and node first,
+reject a deleted reference as stale or an unavailable/unreadable provider as
+unavailable, and do not write an artifact or invoke a model on rejection. These
+actions never modify Learning Path.
 
 ## Roadmap
 

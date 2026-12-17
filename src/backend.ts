@@ -92,7 +92,7 @@ export function activate(ctx: PluginBackendContext): () => void {
     }
   });
   const disposeSessions = registerPlanSessions(ctx, practice, provider);
-  const disposeArtifacts = registerArtifactReviews(ctx, practice);
+  const disposeArtifacts = registerArtifactReviews(ctx, practice, provider);
   return () => {
     disposeArtifacts();
     disposeSessions();

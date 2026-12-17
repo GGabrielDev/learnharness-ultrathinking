@@ -52,7 +52,8 @@ type FeedbackState = { readonly status: "ready"; readonly entries: readonly Feed
   | { readonly status: Exclude<RecordFailure, "not_found"> };
 type ArtifactListEntry = { readonly status: "artifact"; readonly summary: Pick<Artifact, "id" | "title" | "createdAt"> }
   | { readonly status: Exclude<RecordFailure, "not_found">; readonly id: string };
-export type ArtifactFailure = RecordFailure | "invalid" | "conflict" | "limit" | "model_unavailable" | "critique_failed" | "busy";
+export type ArtifactFailure = RecordFailure | "stale" | "provider_unavailable"
+  | "invalid" | "conflict" | "limit" | "model_unavailable" | "critique_failed" | "busy";
 export type ArtifactResult = { readonly status: "artifact"; readonly artifact: Artifact; readonly feedback: FeedbackState }
   | { readonly status: "list"; readonly entries: readonly ArtifactListEntry[] }
   | { readonly status: "model"; readonly model: CritiqueModel }
@@ -67,6 +68,8 @@ export type ArtifactRequest = { readonly kind: "list"; readonly planId: string }
 export const artifactStatusText: Record<ArtifactFailure, string> = {
   invalid: "Fill in the required fields and keep the text within the stated limits.",
   not_found: "This practice plan or artifact could not be found.",
+  stale: "This plan's path or node no longer exists in Learning Path. Create a plan from a current unit to submit new artifacts or request AI critique; saved artifacts remain readable.",
+  provider_unavailable: "Cannot verify this plan's path or node because Learning Path is unavailable or unreadable. Restore Learning Path and try again; saved artifacts, manual feedback, and interpretations remain available.",
   unavailable: "Ultrathinking could not access its artifact store. Try again.",
   corrupt: "This saved record is invalid and has not been changed.",
   incompatible: "This saved record uses a newer schema and has not been changed.",

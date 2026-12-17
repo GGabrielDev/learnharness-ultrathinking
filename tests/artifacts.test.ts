@@ -18,16 +18,30 @@ const fields = { objective: "A private objective", method: "direct_practice", at
 const model = { provider: "fake-provider", id: "fake-model" };
 const work = { title: "Transfer example", text: "  <script>not executable</script>\n", evidence: "A private evidence note" };
 const completion = (stopReason = "stop", text = "Try another input.") => ({ role: "assistant", stopReason, content: [{ type: "text", text }] });
+function withoutNode() {
+  const edited = JSON.parse(fixture);
+  edited.path.modules[0].nodes = edited.path.modules[0].nodes.filter((node: { id: string }) => node.id !== unit.nodeId)
+    .map((node: Record<string, unknown>) => ({ ...node, interleavesNodeIds: [] }));
+  return JSON.stringify(edited);
+}
 
 function setup(t: TestContext) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ultrathinking-artifact-"));
   const dataDirectory = path.join(root, "ultrathinking", "data");
-  const provider = path.join(root, "learning-path", "data", "paths", `${unit.pathId}.json`);
+  const providerData = path.join(root, "learning-path", "data");
+  const provider = path.join(providerData, "paths", `${unit.pathId}.json`);
   fs.mkdirSync(path.dirname(provider), { recursive: true });
   fs.writeFileSync(provider, fixture);
   const operations = new Map<string, (input: unknown) => unknown>();
   const calls: PluginInferenceRequest[] = [];
-  const sdk = { catalogs: 0, configured: model as typeof model | null, complete: async (): Promise<unknown> => completion() };
+  const sdk: {
+    catalogs: number; configured: typeof model | null;
+    catalog: () => Promise<unknown>; complete: () => Promise<unknown>;
+  } = {
+    catalogs: 0, configured: model,
+    catalog: async () => ({ defaults: sdk.configured ? { model: sdk.configured } : null }),
+    complete: async () => completion(),
+  };
   const ctx = {
     directory: path.join(root, "ultrathinking", "dist"), dataDirectory, signal: new AbortController().signal,
     handle(name: string, handler: (input: unknown) => unknown) {
@@ -36,7 +50,7 @@ function setup(t: TestContext) {
       return () => operations.delete(name);
     },
     inference: {
-      async catalog() { sdk.catalogs++; return { defaults: sdk.configured ? { model: sdk.configured } : null }; },
+      async catalog() { sdk.catalogs++; return sdk.catalog(); },
       async complete(request: PluginInferenceRequest) { calls.push(request); return sdk.complete(); },
       stream: () => assert.fail("Unexpected SDK stream"),
     },
@@ -53,7 +67,7 @@ function setup(t: TestContext) {
   const call = (input: unknown) => operations.get(ARTIFACT_OPERATION)!(input) as Promise<ArtifactResult>;
   const submit = { kind: "submit", planId: plan.id, revision: plan.revision, ...work };
   return {
-    call, calls, sdk, submit, plan, planCall, dataDirectory, provider,
+    call, calls, sdk, submit, plan, planCall, dataDirectory, providerData, provider,
     folder: path.join(dataDirectory, "artifacts", plan.id), feedback: path.join(dataDirectory, "artifact-feedback", plan.id),
     dispose: () => dispose(), restart() { dispose(); dispose = activate(ctx); },
     async capture() {
@@ -65,7 +79,7 @@ function setup(t: TestContext) {
   };
 }
 
-test("artifact submission and manually attributed feedback persist separately on a saved plan, including offline", async (t) => {
+test("artifact submission and manually attributed feedback persist separately on a saved plan", async (t) => {
   const host = setup(t);
   const { plan, call, submit } = host;
   assert.deepEqual(await call({ kind: "list", planId: plan.id }), { status: "list", entries: [] });
@@ -76,7 +90,6 @@ test("artifact submission and manually attributed feedback persist separately on
   assert.deepEqual(await call({ ...submit, planId: "00000000-0000-4000-8000-000000000000" }), { status: "not_found" });
   assert.equal(fs.existsSync(host.folder), false);
   assert.equal(fs.readFileSync(host.provider, "utf8"), fixture);
-  fs.unlinkSync(host.provider);
   const { saved, key } = await host.capture();
   const artifactFile = path.join(host.folder, `${key.id}.json`);
   const feedbackFile = path.join(host.feedback, `${key.id}.json`);
@@ -107,6 +120,7 @@ test("artifact submission and manually attributed feedback persist separately on
   assert.deepEqual(reopened.feedback.entries.map(({ provenance, text, interpretation }) => ({ provenance, text, interpretation })),
     MANUAL_SOURCES.map((provenance) => ({ provenance, text: manual.text, interpretation: manual.interpretation })));
   assert.deepEqual(host.planCall({ kind: "get", id: plan.id }), { status: "plan", plan });
+  assert.equal(fs.readFileSync(host.provider, "utf8"), fixture);
   assert.equal(host.sdk.catalogs, 0);
   assert.deepEqual(host.calls, []);
 });
@@ -125,36 +139,154 @@ test("reports not_found for an absent artifact on a valid plan across lookup and
   assert.deepEqual(host.calls, []);
 });
 
-test("keeps artifact workflows on the saved plan after the referenced Learning Path node is removed", async (t) => {
+test("rejects new submissions and criticism for a removed node or deleted path without writes or inference", async (t) => {
+  for (const kind of ["node", "path"] as const) {
+    const host = setup(t);
+    const { key } = await host.capture();
+    const artifactFile = path.join(host.folder, `${key.id}.json`);
+    const originalArtifact = fs.readFileSync(artifactFile, "utf8");
+    const feedbackFile = path.join(host.feedback, `${key.id}.json`);
+    let rewritten: string | undefined;
+    if (kind === "node") {
+      rewritten = withoutNode();
+      assert.ok(!rewritten.includes(unit.nodeId));
+      fs.writeFileSync(host.provider, rewritten);
+    } else fs.unlinkSync(host.provider);
+    assert.deepEqual(await host.call({ ...host.submit, title: "Second artifact" }), { status: "stale" });
+    assert.deepEqual(fs.readdirSync(host.folder), [`${key.id}.json`]);
+    assert.equal(fs.readFileSync(artifactFile, "utf8"), originalArtifact);
+    assert.equal(fs.existsSync(feedbackFile), false);
+    assert.deepEqual(await host.call({ kind: "critique", ...key, model, rubricId: CRITIQUE_RUBRIC.id }), { status: "stale" });
+    assert.equal(host.calls.length, 0);
+    assert.equal(host.sdk.catalogs, 0);
+    assert.equal(fs.existsSync(feedbackFile), false);
+    if (rewritten !== undefined) assert.equal(fs.readFileSync(host.provider, "utf8"), rewritten);
+    else assert.equal(fs.existsSync(host.provider), false);
+    const listed = await host.call({ kind: "list", planId: host.plan.id });
+    assert.equal(listed.status, "list");
+    assert.equal(listed.entries.length, 1);
+    const read = await host.call({ kind: "get", ...key });
+    assert.equal(read.status, "artifact");
+    const manual = await host.call({ kind: "manual", ...key, provenance: "human", attribution: "Practice partner",
+      text: "Show the other case.", interpretation: "I'll try the other case." });
+    assert.equal(manual.status, "artifact");
+    assert.equal(fs.readFileSync(artifactFile, "utf8"), originalArtifact);
+  }
+});
+
+test("rejects new submissions and criticism when the provider is unavailable or corrupt without writes or inference", async (t) => {
   const host = setup(t);
-  const edited = JSON.parse(fixture);
-  edited.path.modules[0].nodes = edited.path.modules[0].nodes.filter((node: { id: string }) => node.id !== unit.nodeId)
-    .map((node: Record<string, unknown>) => ({ ...node, interleavesNodeIds: [] }));
-  const rewritten = JSON.stringify(edited);
-  assert.ok(!rewritten.includes(unit.nodeId));
-  fs.writeFileSync(host.provider, rewritten);
-  assert.deepEqual(host.planCall({ kind: "create", unit, fields }), { status: "stale" });
-  const submitted = await host.call(host.submit);
-  assert.equal(submitted.status, "artifact");
-  const key = { planId: host.plan.id, id: submitted.artifact.id };
-  assert.deepEqual(await host.call({ kind: "list", planId: host.plan.id }), {
-    status: "list", entries: [{ status: "artifact", summary: { id: key.id, title: work.title, createdAt: submitted.artifact.createdAt } }],
-  });
-  const read = await host.call({ kind: "get", ...key });
+  const { key } = await host.capture();
+  const artifactFile = path.join(host.folder, `${key.id}.json`);
+  const originalArtifact = fs.readFileSync(artifactFile, "utf8");
+  const feedbackFile = path.join(host.feedback, `${key.id}.json`);
+  const newer = JSON.stringify({ ...JSON.parse(fixture), schemaVersion: 2 });
+  const states = [
+    { title: "unavailable", apply: () => fs.rmSync(host.providerData, { recursive: true }),
+      verify: () => assert.equal(fs.existsSync(host.providerData), false) },
+    { title: "corrupt JSON", apply: () => {
+        fs.mkdirSync(path.dirname(host.provider), { recursive: true });
+        fs.writeFileSync(host.provider, "{");
+      }, verify: () => assert.equal(fs.readFileSync(host.provider, "utf8"), "{") },
+    { title: "newer schema", apply: () => fs.writeFileSync(host.provider, newer),
+      verify: () => assert.equal(fs.readFileSync(host.provider, "utf8"), newer) },
+  ];
+  for (const state of states) {
+    state.apply();
+    assert.deepEqual(await host.call({ ...host.submit, title: `Rejected ${state.title}` }), { status: "provider_unavailable" });
+    assert.deepEqual(await host.call({ kind: "critique", ...key, model, rubricId: CRITIQUE_RUBRIC.id }), { status: "provider_unavailable" });
+    assert.equal(host.calls.length, 0);
+    assert.equal(host.sdk.catalogs, 0);
+    assert.deepEqual(fs.readdirSync(host.folder), [`${key.id}.json`]);
+    assert.equal(fs.existsSync(feedbackFile), false);
+    assert.equal(fs.readFileSync(artifactFile, "utf8"), originalArtifact);
+    state.verify();
+  }
+});
+
+test("preserves saved artifact reads, listing, manual feedback, interpretation, and model check when Learning Path is unavailable", async (t) => {
+  const host = setup(t);
+  const prior = await host.capture();
+  assert.equal((await host.call(prior.critique)).status, "artifact");
+  const fresh = await host.capture();
+  const priorFile = path.join(host.folder, `${prior.key.id}.json`);
+  const freshFile = path.join(host.folder, `${fresh.key.id}.json`);
+  const priorArtifact = fs.readFileSync(priorFile, "utf8");
+  const freshArtifact = fs.readFileSync(freshFile, "utf8");
+  const callsBefore = host.calls.length;
+  fs.rmSync(host.providerData, { recursive: true });
+  assert.deepEqual(await host.call(host.submit), { status: "provider_unavailable" });
+  assert.deepEqual(await host.call(fresh.critique), { status: "provider_unavailable" });
+  assert.equal(host.calls.length, callsBefore);
+  assert.deepEqual(fs.readdirSync(host.folder).sort(), [prior.key.id, fresh.key.id].sort().map((id) => `${id}.json`));
+  const listed = await host.call({ kind: "list", planId: host.plan.id });
+  assert.equal(listed.status, "list");
+  assert.equal(listed.entries.length, 2);
+  const read = await host.call({ kind: "get", ...prior.key });
   assert.equal(read.status, "artifact");
-  assert.deepEqual(read.feedback, { status: "ready", entries: [] });
-  const manual = await host.call({ kind: "manual", ...key, provenance: "human", attribution: "Practice partner",
-    text: "Show the other case.", interpretation: "I'll try the other case." });
+  assert.equal(read.feedback.status, "ready");
+  assert.equal(read.feedback.entries[0]?.provenance, "ai");
+  assert.equal(read.feedback.entries[0]?.interpretation, null);
+  const manual = await host.call({ kind: "manual", ...fresh.key, provenance: "environment", attribution: "Test runner",
+    text: "All checks passed", interpretation: "Try the edge case." });
   assert.equal(manual.status, "artifact");
-  const critique = await host.call({ kind: "critique", ...key, model, rubricId: CRITIQUE_RUBRIC.id });
-  assert.equal(critique.status, "artifact");
-  assert.equal(critique.feedback.status, "ready");
-  assert.deepEqual(critique.feedback.entries.map(({ provenance }) => provenance), ["human", "ai"]);
-  const interpreted = await host.call({ kind: "interpret", ...key, interpretation: "I will verify this independently." });
+  const interpret = { kind: "interpret", ...prior.key, interpretation: "I will check this myself." };
+  const interpreted = await host.call(interpret);
   assert.equal(interpreted.status, "artifact");
   assert.equal(interpreted.feedback.status, "ready");
-  assert.equal(interpreted.feedback.entries.find((item) => item.provenance === "ai")?.interpretation, "I will verify this independently.");
-  assert.equal(fs.readFileSync(host.provider, "utf8"), rewritten);
+  assert.equal(interpreted.feedback.entries.find((item) => item.provenance === "ai")?.interpretation, interpret.interpretation);
+  assert.deepEqual(await host.call({ kind: "model", ...fresh.key }), { status: "model", model });
+  assert.equal(host.calls.length, callsBefore);
+  assert.equal(fs.readFileSync(priorFile, "utf8"), priorArtifact);
+  assert.equal(fs.readFileSync(freshFile, "utf8"), freshArtifact);
+  assert.equal(fs.existsSync(host.providerData), false);
+  host.restart();
+  assert.deepEqual(await host.call({ kind: "get", ...prior.key }), interpreted);
+  assert.deepEqual(await host.call({ kind: "get", ...fresh.key }), manual);
+  assert.equal(fs.existsSync(host.providerData), false);
+});
+
+test("re-reads the reference after an awaited catalog lookup and blocks paid critique when it changes", async (t) => {
+  for (const change of ["stale", "unavailable"] as const) {
+    const host = setup(t);
+    const { key, critique } = await host.capture();
+    let started!: () => void;
+    let release!: () => void;
+    const catalogStarted = new Promise<void>((resolve) => { started = resolve; });
+    const resume = new Promise<void>((resolve) => { release = resolve; });
+    host.sdk.catalog = async () => {
+      started();
+      await resume;
+      return { defaults: { model } };
+    };
+    const pending = host.call(critique);
+    await catalogStarted;
+    let expected: string | undefined;
+    if (change === "stale") {
+      expected = withoutNode();
+      fs.writeFileSync(host.provider, expected);
+    } else fs.rmSync(host.providerData, { recursive: true });
+    release();
+    assert.deepEqual(await pending, { status: change === "stale" ? "stale" : "provider_unavailable" });
+    assert.equal(host.calls.length, 0);
+    assert.equal(fs.existsSync(path.join(host.feedback, `${key.id}.json`)), false);
+    assert.deepEqual(fs.readdirSync(host.folder), [`${key.id}.json`]);
+    if (expected !== undefined) assert.equal(fs.readFileSync(host.provider, "utf8"), expected);
+    else assert.equal(fs.existsSync(host.providerData), false);
+  }
+});
+
+test("normalizes an async critique failure to unavailable without inference or feedback writes", async (t) => {
+  const host = setup(t);
+  const { key, critique } = await host.capture();
+  host.sdk.catalog = async () => {
+    fs.writeFileSync(path.join(host.dataDirectory, "artifact-feedback"), "not a directory");
+    return { defaults: { model } };
+  };
+  assert.deepEqual(await host.call(critique), { status: "unavailable" });
+  assert.equal(host.calls.length, 0);
+  assert.equal(fs.readFileSync(path.join(host.dataDirectory, "artifact-feedback"), "utf8"), "not a directory");
+  assert.deepEqual(fs.readdirSync(host.folder), [`${key.id}.json`]);
 });
 
 test("lists corrupt, mismatched, and incompatible artifact rows alongside valid entries without changing files", async (t) => {

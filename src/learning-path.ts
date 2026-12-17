@@ -31,7 +31,7 @@ function bounded(text: string, limit: number): string {
   // If the boundary lands inside a surrogate pair, omit the whole character.
   const end = limit - 1;
   const split = (text.charCodeAt(end) & 0xfc00) === 0xdc00;
-  return text.slice(0, end - Number(split)) + "…";
+  return `${text.slice(0, end - Number(split))}…`;
 }
 
 function projectSourceAnchor({ reference, chapter, section, pages }: SourceAnchor): SourceAnchor {
@@ -96,6 +96,15 @@ export function openLearningPathBackend(pluginDirectory: string) {
         const node = integration.getNode(pathId, nodeId);
         return node ? { status: "unit", title: bounded(node.title, 200), sourceAnchor: projectSourceAnchor(node.sourceAnchor) }
           : { status: "stale" };
+      } catch {
+        return { status: "provider_unavailable" };
+      }
+    },
+
+    artifactUnit(pathId: string, nodeId: string): { status: "current" }
+      | { status: "stale" | "provider_unavailable" } {
+      try {
+        return integration.getNode(pathId, nodeId) ? { status: "current" } : { status: "stale" };
       } catch {
         return { status: "provider_unavailable" };
       }
