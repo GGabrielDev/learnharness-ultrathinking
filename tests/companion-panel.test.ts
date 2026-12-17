@@ -14,7 +14,7 @@ import { createPlanHandoff } from "../src/plan-handoff.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "../src/practice.ts";
 import type { PlanRequest, PlanResult, PracticePlan } from "../src/practice.ts";
 import { mountPracticePlans } from "../src/practice-view.ts";
-import { SESSION_PLAN_OPERATION } from "../src/session-companion.ts";
+import { SESSION_PLAN_CANDIDATE_LIMIT, SESSION_PLAN_OPERATION } from "../src/session-companion.ts";
 import type { SessionPlanCandidate, SessionPlansResult } from "../src/session-companion.ts";
 import { createFrontendDouble, surfaceTarget, type FrontendDouble } from "./frontend-double.ts";
 
@@ -413,9 +413,10 @@ test("shows distinct unlinked, missing, corrupt, stale, unverified and provider-
       hasJump: false,
     },
     {
-      title: "bounded scan",
+      title: "truncated results",
       result: resolvedResult([candidate("a0c5196b-d169-4969-a57f-e283fb62f213")], { truncated: true }),
-      expected: ["Only a bounded set of 100 saved plans was checked", "may exist"],
+      expected: ["Results are truncated; additional linked plans may exist."],
+      forbidden: ["Only a bounded set of 100 saved plans was checked", "100 saved plans", "was checked"],
       hasJump: true,
     },
   ];
@@ -441,6 +442,32 @@ test("shows distinct unlinked, missing, corrupt, stale, unverified and provider-
     unmount();
     assert.equal(double.resyncSubscriptions(), 0);
   }
+});
+
+test("candidate-limit early stop reports truncation without claiming 100 saved plans were checked", async () => {
+  const double = createFrontendDouble();
+  registerCompanionFrontend(double.ctx, createPlanHandoff());
+  const planId = (index: number) =>
+    `a0c5196b-d169-4969-a57f-${(index + 1).toString(16).padStart(12, "0")}`;
+  const candidates = Array.from({ length: SESSION_PLAN_CANDIDATE_LIMIT }, (_, index) =>
+    candidate(planId(index), { plan: planSummary(`Plan ${index + 1} objective`) }),
+  );
+  const result = resolvedResult(candidates, { truncated: true, total: SESSION_PLAN_CANDIDATE_LIMIT });
+  double.setCall((operation, input) => {
+    if (operation === SESSION_PLAN_OPERATION) return result;
+    assert.equal(operation, EXCERPT_OPERATION);
+    assert.deepEqual(input, { kind: "list", sessionId: "chat-1" });
+    return { status: "list", entries: [], total: 0 };
+  });
+  const controller = new AbortController();
+  const { container, unmount } = mountPanel(double, { signal: controller });
+  await tick();
+  const text = container.textContent ?? "";
+  assert.ok(text.includes("Results are truncated; additional linked plans may exist."), `missing truncation message in ${text}`);
+  assert.doesNotMatch(text, /100 saved plans|\b100\b|was checked/i, "truncation text must not claim 100 plans were checked");
+  assert.ok(text.includes(`Choose one of ${SESSION_PLAN_CANDIDATE_LIMIT} linked saved plans to see its context.`));
+  unmount();
+  assert.equal(double.resyncSubscriptions(), 0);
 });
 
 test("selection capture requires explicit intent, provenance acknowledgement and plan choice; drafts survive remounts and saved excerpts recover", async () => {

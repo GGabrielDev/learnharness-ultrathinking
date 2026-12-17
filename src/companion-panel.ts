@@ -9,7 +9,7 @@ import { EXCERPT_INTENTS, EXCERPT_INTENT_LABELS, EXCERPT_LIMITS, EXCERPT_OPERATI
 import type { ExcerptRecord, ExcerptRequest, ExcerptResult } from "./excerpts.ts";
 import type { PlanHandoff } from "./plan-handoff.ts";
 import { PRACTICE_VIEW, isPlanId, type PlanFields } from "./practice.ts";
-import { planAvailabilityText, SESSION_PLAN_OPERATION, SESSION_PLAN_SCAN_LIMIT, sessionCompanionStateText } from "./session-companion.ts";
+import { planAvailabilityText, SESSION_PLAN_OPERATION, sessionCompanionStateText } from "./session-companion.ts";
 import type { SessionPlanCandidate, SessionPlansResult } from "./session-companion.ts";
 import { isNativeChatId, type SessionKind } from "./sessions.ts";
 
@@ -293,7 +293,7 @@ function mountCompanionPanel(
       planHost.append(row);
     }
     if (resolution.truncated) {
-      planHost.append(el("p", `Only a bounded set of ${SESSION_PLAN_SCAN_LIMIT} saved plans was checked; more saved plans may exist.`));
+      planHost.append(el("p", "Results are truncated; additional linked plans may exist."));
     }
     const issueTotal = resolution.issues.corrupt + resolution.issues.incompatible + resolution.issues.unavailable;
     if (issueTotal > 0) {
