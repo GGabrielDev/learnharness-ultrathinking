@@ -157,6 +157,12 @@ are versioned and written atomically. A critique is not performance evidence
 or a mastery judgment. Artifact actions do not change the plan's attempt
 status, Learning Path progression, or native sessions.
 
+Saved plans remain usable for submitting artifacts, recording manual feedback,
+and requesting opt-in AI critique even when Learning Path is offline or the
+referenced path or node has been removed. This offline boundary is deliberate:
+M5 reads only Ultrathinking's saved plan and artifact records, not Learning Path
+snapshots, and it never modifies Learning Path.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md). Model-generated drill variants and interleaved

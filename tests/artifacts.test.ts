@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import type { PluginBackendContext, PluginInferenceRequest } from "learnharness-plugin-api";
-import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, CRITIQUE_RUBRIC, MANUAL_SOURCES, MAX_ARTIFACTS_PER_PLAN } from "../src/artifacts.ts";
+import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, ARTIFACT_SCHEMA_VERSION, CRITIQUE_RUBRIC, MANUAL_SOURCES, MAX_ARTIFACTS_PER_PLAN } from "../src/artifacts.ts";
 import type { ArtifactResult } from "../src/artifacts.ts";
 import { activate } from "../src/backend.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
@@ -108,6 +109,77 @@ test("artifact submission and manually attributed feedback persist separately on
   assert.deepEqual(host.planCall({ kind: "get", id: plan.id }), { status: "plan", plan });
   assert.equal(host.sdk.catalogs, 0);
   assert.deepEqual(host.calls, []);
+});
+
+test("reports not_found for an absent artifact on a valid plan across lookup and feedback requests", async (t) => {
+  const host = setup(t);
+  await host.capture();
+  const absent = { planId: host.plan.id, id: "00000000-0000-4000-8000-000000000000" };
+  assert.deepEqual(await host.call({ kind: "get", ...absent }), { status: "not_found" });
+  assert.deepEqual(await host.call({ kind: "manual", ...absent, provenance: "human", attribution: "Practice partner",
+    text: "Show the other case.", interpretation: "I'll try the other case." }), { status: "not_found" });
+  assert.deepEqual(await host.call({ kind: "model", ...absent }), { status: "not_found" });
+  assert.deepEqual(await host.call({ kind: "critique", ...absent, model, rubricId: CRITIQUE_RUBRIC.id }), { status: "not_found" });
+  assert.deepEqual(await host.call({ kind: "interpret", ...absent, interpretation: "I will verify this independently." }), { status: "not_found" });
+  assert.equal(host.sdk.catalogs, 0);
+  assert.deepEqual(host.calls, []);
+});
+
+test("keeps artifact workflows on the saved plan after the referenced Learning Path node is removed", async (t) => {
+  const host = setup(t);
+  const edited = JSON.parse(fixture);
+  edited.path.modules[0].nodes = edited.path.modules[0].nodes.filter((node: { id: string }) => node.id !== unit.nodeId)
+    .map((node: Record<string, unknown>) => ({ ...node, interleavesNodeIds: [] }));
+  const rewritten = JSON.stringify(edited);
+  assert.ok(!rewritten.includes(unit.nodeId));
+  fs.writeFileSync(host.provider, rewritten);
+  assert.deepEqual(host.planCall({ kind: "create", unit, fields }), { status: "stale" });
+  const submitted = await host.call(host.submit);
+  assert.equal(submitted.status, "artifact");
+  const key = { planId: host.plan.id, id: submitted.artifact.id };
+  assert.deepEqual(await host.call({ kind: "list", planId: host.plan.id }), {
+    status: "list", entries: [{ status: "artifact", summary: { id: key.id, title: work.title, createdAt: submitted.artifact.createdAt } }],
+  });
+  const read = await host.call({ kind: "get", ...key });
+  assert.equal(read.status, "artifact");
+  assert.deepEqual(read.feedback, { status: "ready", entries: [] });
+  const manual = await host.call({ kind: "manual", ...key, provenance: "human", attribution: "Practice partner",
+    text: "Show the other case.", interpretation: "I'll try the other case." });
+  assert.equal(manual.status, "artifact");
+  const critique = await host.call({ kind: "critique", ...key, model, rubricId: CRITIQUE_RUBRIC.id });
+  assert.equal(critique.status, "artifact");
+  assert.equal(critique.feedback.status, "ready");
+  assert.deepEqual(critique.feedback.entries.map(({ provenance }) => provenance), ["human", "ai"]);
+  const interpreted = await host.call({ kind: "interpret", ...key, interpretation: "I will verify this independently." });
+  assert.equal(interpreted.status, "artifact");
+  assert.equal(interpreted.feedback.status, "ready");
+  assert.equal(interpreted.feedback.entries.find((item) => item.provenance === "ai")?.interpretation, "I will verify this independently.");
+  assert.equal(fs.readFileSync(host.provider, "utf8"), rewritten);
+});
+
+test("lists corrupt, mismatched, and incompatible artifact rows alongside valid entries without changing files", async (t) => {
+  const host = setup(t);
+  const { saved, key } = await host.capture();
+  const corruptId = randomUUID();
+  const wrongPathId = randomUUID();
+  const wrongNodeId = randomUUID();
+  const incompatibleId = randomUUID();
+  const records = [
+    [corruptId, "{"],
+    [wrongPathId, JSON.stringify({ ...saved.artifact, id: wrongPathId, pathId: "path-other" })],
+    [wrongNodeId, JSON.stringify({ ...saved.artifact, id: wrongNodeId, nodeId: "n-other" })],
+    [incompatibleId, JSON.stringify({ ...saved.artifact, id: incompatibleId, schemaVersion: ARTIFACT_SCHEMA_VERSION + 1 })],
+  ] as const;
+  for (const [id, raw] of records) fs.writeFileSync(path.join(host.folder, `${id}.json`), raw);
+  const listed = await host.call({ kind: "list", planId: key.planId });
+  assert.equal(listed.status, "list");
+  assert.equal(listed.entries.length, 5);
+  assert.ok(listed.entries.some((entry) => entry.status === "artifact" && entry.summary.id === key.id));
+  for (const id of [corruptId, wrongPathId, wrongNodeId]) {
+    assert.ok(listed.entries.some((entry) => entry.status === "corrupt" && entry.id === id));
+  }
+  assert.ok(listed.entries.some((entry) => entry.status === "incompatible" && entry.id === incompatibleId));
+  for (const [id, raw] of records) assert.equal(fs.readFileSync(path.join(host.folder, `${id}.json`), "utf8"), raw);
 });
 
 test("AI critique uses only the declared rubric and artifact, requires terminal success and persists a separate interpretation step", async (t) => {

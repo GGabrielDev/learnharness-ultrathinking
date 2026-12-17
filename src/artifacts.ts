@@ -2,6 +2,10 @@ import { exactObject, isLearningPathId, isPlanId, isPlanRevision, isTimestamp } 
 
 export const ARTIFACT_OPERATION = "practice.artifacts";
 export const ARTIFACT_SCHEMA_VERSION = 1;
+
+export function isArtifactId(value: unknown): value is string {
+  return isPlanId(value);
+}
 export const MAX_ARTIFACTS_PER_PLAN = 25;
 export const ARTIFACT_LIMITS = { title: 120, text: 8000, evidence: 1000, attribution: 120, feedback: 2400, interpretation: 1400 } as const;
 export const MANUAL_SOURCES = ["human", "environment", "audience"] as const;
@@ -94,7 +98,8 @@ function readManual(fields: Record<string, unknown>): ManualFeedback | null {
 }
 export function readCritiqueModel(value: unknown): CritiqueModel | null {
   const model = exactObject(value, ["provider", "id"]);
-  const valid = (field: unknown): field is string => bounded(field, 256) && field === field.trim() && !/[\x00-\x1f\x7f]/.test(field);
+  const valid = (field: unknown): field is string => bounded(field, 256) && field === field.trim()
+    && ![...field].some((char) => { const code = char.charCodeAt(0); return code < 0x20 || code === 0x7f; });
   return model && valid(model.provider) && valid(model.id) ? { provider: model.provider, id: model.id } : null;
 }
 
@@ -110,7 +115,7 @@ export function readArtifactRequest(input: unknown): ArtifactRequest | null {
     const submission = fields && readSubmission(fields);
     return submission && isPlanRevision(fields?.revision) ? { kind, planId, revision: fields.revision, ...submission } : null;
   }
-  if (!("id" in input) || !isPlanId(input.id)) return null;
+  if (!("id" in input) || !isArtifactId(input.id)) return null;
   const id = input.id;
   const keys = ["kind", ...ARTIFACT_KEYS];
   switch (kind) {

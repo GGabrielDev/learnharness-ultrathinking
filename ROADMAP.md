@@ -124,7 +124,12 @@ The first slice saves plain-text work and a learner-reported evidence note on a
 saved plan, with a separate feedback record. A learner can record one item per
 manual provenance and request one AI critique using a visible fixed rubric and
 the host's configured model. A successful AI critique remains pending until
-interpreted. No artifact is executed or treated as verified performance.
+interpreted. No artifact is executed or treated as verified performance. Saved
+plans remain usable for submitting artifacts, recording manual feedback, and
+requesting opt-in AI critique even when Learning Path is offline or the
+referenced path or node has been removed, because this slice reads only
+Ultrathinking's saved plan and artifact records rather than Learning Path
+snapshots, and it does not modify Learning Path.
 
 **Exit criteria:** each review identifies who/what supplied feedback and the UI avoids equating AI approval with performance.
 

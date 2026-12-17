@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { ARTIFACT_SCHEMA_VERSION, MAX_ARTIFACTS_PER_PLAN, readArtifactRecord, readFeedbackRecord } from "./artifacts.ts";
-import type { Artifact, ArtifactKey, ArtifactRequest, ArtifactResult, FeedbackRecord } from "./artifacts.ts";
+import { ARTIFACT_SCHEMA_VERSION, isArtifactId, MAX_ARTIFACTS_PER_PLAN, readArtifactRecord, readFeedbackRecord } from "./artifacts.ts";
+import type { Artifact, ArtifactRequest, ArtifactResult, FeedbackRecord } from "./artifacts.ts";
 import { isPlanId } from "./practice.ts";
 import type { PracticePlan } from "./practice.ts";
 import { isDirectory, readVersionedRecord, writeAtomicRecord } from "./record-files.ts";
@@ -11,38 +11,51 @@ import { isDirectory, readVersionedRecord, writeAtomicRecord } from "./record-fi
 const ARTIFACT_BYTES = 64 * 1024;
 const FEEDBACK_BYTES = 128 * 1024;
 
+interface RecordDirectories {
+  readonly root: string;
+  readonly kind: string;
+  readonly plan: string;
+}
+
 export function openArtifactStore(dataDirectory: string) {
-  function directories(kind: "artifacts" | "artifact-feedback", planId: string): string[] {
+  function directories(kind: "artifacts" | "artifact-feedback", planId: string): RecordDirectories {
     if (!isPlanId(planId)) throw new Error("Invalid plan identifier.");
-    return [dataDirectory, path.join(dataDirectory, kind), path.join(dataDirectory, kind, planId)];
+    const kindDirectory = path.join(dataDirectory, kind);
+    return { root: dataDirectory, kind: kindDirectory, plan: path.join(kindDirectory, planId) };
   }
-  function filename(dirs: string[], id: string): string {
-    if (!isPlanId(id)) throw new Error("Invalid artifact identifier.");
-    return path.join(dirs[2]!, `${id}.json`);
+  function exists({ root, kind, plan }: RecordDirectories): boolean {
+    return [root, kind, plan].every(isDirectory);
   }
-  function persist(dirs: string[], id: string, record: Artifact | FeedbackRecord, maxBytes: number, create: boolean): void {
+  function filename({ plan }: RecordDirectories, id: string): string {
+    if (!isArtifactId(id)) throw new Error("Invalid artifact identifier.");
+    return path.join(plan, `${id}.json`);
+  }
+  function persist(directory: RecordDirectories, id: string, record: Artifact | FeedbackRecord, maxBytes: number, create: boolean): void {
     const bytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
     if (bytes.length > maxBytes) throw new Error("Artifact record is too large.");
-    for (const dir of dirs) {
-      if (!isDirectory(dir)) fs.mkdirSync(dir, { recursive: dir === dataDirectory, mode: 0o700 });
-    }
-    writeAtomicRecord(filename(dirs, id), bytes, create);
+    if (!isDirectory(directory.root)) fs.mkdirSync(directory.root, { recursive: true, mode: 0o700 });
+    if (!isDirectory(directory.kind)) fs.mkdirSync(directory.kind, { mode: 0o700 });
+    if (!isDirectory(directory.plan)) fs.mkdirSync(directory.plan, { mode: 0o700 });
+    writeAtomicRecord(filename(directory, id), bytes, create);
   }
-  function read(key: ArtifactKey) {
-    const dirs = directories("artifacts", key.planId);
-    return dirs.every(isDirectory)
-      ? readVersionedRecord(filename(dirs, key.id), ARTIFACT_BYTES, ARTIFACT_SCHEMA_VERSION, (raw) => readArtifactRecord(raw, key))
-      : { status: "not_found" } as const;
+  function read(plan: PracticePlan, id: string) {
+    const directory = directories("artifacts", plan.id);
+    if (!exists(directory)) return { status: "not_found" } as const;
+    const result = readVersionedRecord(filename(directory, id), ARTIFACT_BYTES, ARTIFACT_SCHEMA_VERSION,
+      (raw) => readArtifactRecord(raw, { planId: plan.id, id }));
+    if (result.status !== "record") return result;
+    const { pathId, nodeId } = result.record;
+    return pathId === plan.pathId && nodeId === plan.nodeId ? result : { status: "corrupt" } as const;
   }
   function ids(planId: string): string[] {
-    const dirs = directories("artifacts", planId);
-    if (!dirs.every(isDirectory)) return [];
-    const dir = fs.opendirSync(dirs[2]!);
+    const directory = directories("artifacts", planId);
+    if (!exists(directory)) return [];
+    const dir = fs.opendirSync(directory.plan);
     const names: string[] = [];
     try {
       for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
         const id = entry.name.endsWith(".json") ? entry.name.slice(0, -5) : "";
-        if (isPlanId(id)) names.push(id);
+        if (isArtifactId(id)) names.push(id);
         if (names.length > MAX_ARTIFACTS_PER_PLAN) break;
       }
     } finally { dir.closeSync(); }
@@ -55,13 +68,11 @@ export function openArtifactStore(dataDirectory: string) {
       if (names.length > MAX_ARTIFACTS_PER_PLAN) return { status: "unavailable" };
       const entries: Extract<ArtifactResult, { status: "list" }>["entries"][number][] = [];
       for (const id of names) {
-        const item = read({ planId: plan.id, id });
+        const item = read(plan, id);
         if (item.status === "not_found") continue;
-        if (item.status === "record") {
-          const { pathId, nodeId, title, createdAt } = item.record;
-          if (pathId !== plan.pathId || nodeId !== plan.nodeId) entries.push({ status: "corrupt", id });
-          else entries.push({ status: "artifact", summary: { id, title, createdAt } });
-        } else entries.push({ status: item.status, id });
+        entries.push(item.status === "record"
+          ? { status: "artifact", summary: { id, title: item.record.title, createdAt: item.record.createdAt } }
+          : { status: item.status, id });
       }
       entries.sort((a, b) => (b.status === "artifact" ? b.summary.createdAt : "")
         .localeCompare(a.status === "artifact" ? a.summary.createdAt : ""));
@@ -76,9 +87,9 @@ export function openArtifactStore(dataDirectory: string) {
       return { status: "artifact", artifact, feedback: { status: "ready", entries: [] } };
     },
     readFeedback(artifact: Artifact) {
-      const dirs = directories("artifact-feedback", artifact.planId);
-      return dirs.every(isDirectory)
-        ? readVersionedRecord(filename(dirs, artifact.id), FEEDBACK_BYTES, ARTIFACT_SCHEMA_VERSION, (raw) => readFeedbackRecord(raw, artifact))
+      const directory = directories("artifact-feedback", artifact.planId);
+      return exists(directory)
+        ? readVersionedRecord(filename(directory, artifact.id), FEEDBACK_BYTES, ARTIFACT_SCHEMA_VERSION, (raw) => readFeedbackRecord(raw, artifact))
         : { status: "not_found" } as const;
     },
     saveFeedback(artifact: Artifact, entries: FeedbackRecord["entries"], create: boolean): void {

@@ -22,7 +22,21 @@ type Detail = Extract<ArtifactResult, { status: "artifact" }>;
 
 async function setup(response: (request: ArtifactRequest) => ArtifactResult | Promise<ArtifactResult>) {
   const calls: ArtifactRequest[] = [];
+  const focusEvents: { text: string; fieldset: boolean; disabled: boolean }[] = [];
   const { document, Event } = parseHTML("<main></main>");
+  const createElement = document.createElement.bind(document);
+  document.createElement = ((tagName: string, options?: ElementCreationOptions) => {
+    const node = createElement(tagName, options);
+    if (tagName === "button") {
+      const focus = node.focus.bind(node);
+      node.focus = () => {
+        const fieldset = node.closest("fieldset");
+        focusEvents.push({ text: node.textContent ?? "", fieldset: fieldset !== null, disabled: fieldset?.disabled ?? false });
+        focus.call(node);
+      };
+    }
+    return node;
+  }) as typeof document.createElement;
   const container = document.querySelector("main")! as unknown as HTMLElement;
   const context = {
     signal: new AbortController().signal,
@@ -44,7 +58,7 @@ async function setup(response: (request: ArtifactRequest) => ArtifactResult | Pr
   await click(plan.objective);
   const panel = container.querySelector<HTMLElement>('[aria-label="Artifacts and feedback"]')!;
   assert.ok(panel);
-  return { panel, click, findButton, calls, unmount,
+  return { panel, document, click, findButton, calls, focusEvents, unmount,
     form(legend: string) {
       const form = [...panel.querySelectorAll("form")].find((item) => item.querySelector("legend")?.textContent === legend);
       assert.ok(form, legend);
@@ -122,6 +136,41 @@ test("saved-plan UI separates artifact evidence, manually attributed feedback, a
     assert.match(ui.panel.textContent ?? "", /Learner interpretation: I will check that claim myself/);
     assert.doesNotMatch(ui.panel.textContent ?? "", /Review pending/);
     assert.deepEqual(ui.calls.map(({ kind }) => kind), ["submit", "manual", "model", "critique", "interpret", "list", "get"]);
+  } finally { ui.unmount(); }
+});
+
+test("restores focus to newly rendered artifact action controls only after the busy fieldset is re-enabled", async () => {
+  const ui = await setup((request) => {
+    switch (request.kind) {
+      case "submit": return { status: "artifact", artifact, feedback: { status: "ready", entries: [] } };
+      case "model": return { status: "model", model };
+      case "critique": return { status: "model_unavailable" };
+      default: assert.fail(request.kind);
+    }
+  });
+  function assertFocusedEnabled(label: string) {
+    const event = ui.focusEvents.find((item) => item.text.startsWith(label));
+    assert.ok(event, `No focus recorded for ${label}`);
+    assert.equal(event.fieldset, true, `${label} should be inside a fieldset`);
+    assert.equal(event.disabled, false, `${label} focused while its fieldset was disabled`);
+  }
+  try {
+    await ui.click("New text artifact");
+    const form = ui.form("Submission");
+    for (const field of form.querySelectorAll("textarea")) field.value = "Synthetic text";
+    ui.submit(form); await tick();
+    await ui.click("Check configured model");
+    assertFocusedEnabled("Request AI critique with fake-provider / fake-model");
+    await ui.click("Request AI critique with fake-provider / fake-model");
+    assertFocusedEnabled("Check configured model");
+    const probeFieldset = ui.document.createElement("fieldset");
+    probeFieldset.disabled = true;
+    const probe = ui.document.createElement("button");
+    probe.textContent = "Disabled probe";
+    probeFieldset.append(probe);
+    ui.panel.append(probeFieldset);
+    probe.focus();
+    assert.throws(() => assertFocusedEnabled("Disabled probe"), /focused while its fieldset was disabled/);
   } finally { ui.unmount(); }
 });
 
