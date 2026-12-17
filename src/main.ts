@@ -2,7 +2,9 @@ import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api"
 import { BROWSER_VIEW, DIAGNOSTICS_VIEW } from "./browser.ts";
 import { DIAGNOSTICS_OPERATION, storeStatusText } from "./diagnostics.ts";
 import type { CompanionDiagnostics } from "./diagnostics.ts";
+import { registerCompanionFrontend } from "./companion-panel.ts";
 import { mountPathBrowser } from "./path-browser.ts";
+import { createPlanHandoff } from "./plan-handoff.ts";
 import { PRACTICE_VIEW } from "./practice.ts";
 import { mountPracticePlans } from "./practice-view.ts";
 
@@ -68,12 +70,17 @@ function mountDiagnostics(ctx: PluginFrontendContext): PluginView["mount"] {
 }
 
 export function activate(ctx: PluginFrontendContext): () => void {
+  const handoff = createPlanHandoff();
   const disposers = [
     ctx.registerView({ id: BROWSER_VIEW, name: "Ultrathinking", mount: mountPathBrowser(ctx) }),
-    ctx.registerView({ id: PRACTICE_VIEW, name: "Saved practice plans", mount: mountPracticePlans(ctx) }),
+    ctx.registerView({ id: PRACTICE_VIEW, name: "Saved practice plans", mount: mountPracticePlans(ctx, handoff) }),
     ctx.registerView({ id: DIAGNOSTICS_VIEW, name: "Ultrathinking diagnostics", mount: mountDiagnostics(ctx) }),
+    registerCompanionFrontend(ctx, handoff),
     ctx.registerAction({ id: ACTION, name: "Ultrathinking", run: () => ctx.app.openView(BROWSER_VIEW) }),
     ctx.placeAction({ id: "ultrathinking-sidebar", actionId: ACTION, location: "sidebar" }),
   ];
-  return () => { for (const dispose of disposers.splice(0).reverse()) dispose(); };
+  return () => {
+    for (const dispose of disposers.splice(0).reverse()) dispose();
+    handoff.clear();
+  };
 }

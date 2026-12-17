@@ -4,6 +4,7 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
+import type { PlanHandoff } from "./plan-handoff.ts";
 import { sessionPanel } from "./session-view.ts";
 
 const labels: Record<PlanFields["method"] | PlanFields["attemptStatus"] | PlanFields["feedbackSource"], string> = {
@@ -114,7 +115,7 @@ export function planEditor(
   return form;
 }
 
-export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["mount"] {
+export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHandoff): PluginView["mount"] {
   return (container, signal) => {
     const document = container.ownerDocument;
     const body = element(document, "section");
@@ -132,6 +133,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
       toolbar, status, list, editor);
     container.append(body);
 
+    const initialPlanId = handoff?.take() ?? null;
     let disposed = false;
     let revision = 0;
     const live = () => !disposed && !signal.aborted && !ctx.signal.aborted;
@@ -154,7 +156,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
       }
     }
 
-    async function loadList(offset: number): Promise<void> {
+    async function loadList(offset: number, selectPlanId: string | null = null): Promise<void> {
       list.replaceChildren();
       editor.replaceChildren();
       const result = await request({ kind: "list", offset });
@@ -164,7 +166,10 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
         return;
       }
       status.textContent = result.total === 0 ? "No plans yet. Choose a unit under Browse Learning Paths to make one." : "";
-      if (result.total === 0) return;
+      if (result.total === 0) {
+        if (selectPlanId && live()) await loadPlan(selectPlanId);
+        return;
+      }
       const items = element(document, "ul");
       for (const entry of result.entries) {
         const item = element(document, "li");
@@ -188,9 +193,10 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
         pager.append(older, newer, element(document, "span", `Page ${offset / PLAN_PAGE_SIZE + 1} · ${result.total} total`));
         list.append(pager);
       }
+      if (selectPlanId && live() && list.contains(items)) await loadPlan(selectPlanId);
     }
 
-    async function loadPlan(id: string, open: HTMLButtonElement): Promise<void> {
+    async function loadPlan(id: string, open?: HTMLButtonElement): Promise<void> {
       editor.replaceChildren();
       const result = await request({ kind: "get", id });
       if (!result || !live()) return;
@@ -208,7 +214,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
         save: (fields) => call({ kind: "update", id, revision: currentPlan.revision, fields }),
         saved(saved) {
           currentPlan = saved;
-          open.textContent = `${saved.objective} — ${saved.unitTitle} (${labels[saved.attemptStatus]})`;
+          if (open) open.textContent = `${saved.objective} — ${saved.unitTitle} (${labels[saved.attemptStatus]})`;
         },
       });
       const attempts = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(attempts) });
@@ -218,7 +224,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext): PluginView["moun
         element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions, artifacts);
     }
 
-    void loadList(0);
+    void loadList(0, initialPlanId);
     return () => { disposed = true; body.remove(); };
   };
 }

@@ -110,6 +110,30 @@ export function openLearningPathBackend(pluginDirectory: string) {
       }
     },
 
+    available(): boolean {
+      try {
+        return integration.getCapabilities().includes("paths");
+      } catch {
+        return false;
+      }
+    },
+
+    sessionUnit(pathId: string, nodeId: string): {
+      status: "ready"; title: string; sourceAnchor: SourceAnchor; links: readonly SessionLink[];
+    } | { status: "unit_missing" | "provider_unavailable" } {
+      try {
+        const node = integration.getNode(pathId, nodeId);
+        if (!node) return { status: "unit_missing" };
+        const links = new Map<string, SessionLink>();
+        for (const { chatId, kind, label } of node.childSessions) {
+          if (isNativeChatId(chatId) && !links.has(chatId)) links.set(chatId, { chatId, kind, label: bounded(label, 200) });
+        }
+        return { status: "ready", title: bounded(node.title, 200), sourceAnchor: projectSourceAnchor(node.sourceAnchor), links: [...links.values()] };
+      } catch {
+        return { status: "provider_unavailable" };
+      }
+    },
+
     linkedSessions(pathId: string, nodeId: string): { status: "ready"; links: readonly SessionLink[] }
       | { status: "unit_missing" | "provider_unavailable" } {
       try {

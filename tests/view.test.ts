@@ -20,7 +20,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   const registrations: string[] = [];
   const disposed: string[] = [];
   const orders = { open: "" };
-  let action: (() => void) | undefined;
+  const actions = new Map<string, (context: unknown) => void>();
   const context = {
     signal: new AbortController().signal,
     registerView(view: PluginView) {
@@ -28,14 +28,29 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
       registrations.push(view.id);
       return () => { disposed.push(view.id); };
     },
-    registerAction(entry: { id: string; run: () => void }) {
-      action = entry.run;
+    registerSidePanel(panel: { id: string; title: string }) {
+      assert.ok(panel.title);
+      registrations.push(panel.id);
+      return { open() {}, dispose() { disposed.push(panel.id); } };
+    },
+    registerAction(entry: { id: string; run: (context: unknown) => void }) {
+      actions.set(entry.id, entry.run);
       registrations.push(entry.id);
       return () => { disposed.push(entry.id); };
     },
-    placeAction(entry: { id: string; location: string; actionId: string }) {
-      assert.equal(entry.location, "sidebar");
-      assert.equal(entry.actionId, "open-path-browser");
+    registerSelectionAction(entry: { id: string }) {
+      registrations.push(entry.id);
+      return () => { disposed.push(entry.id); };
+    },
+    placeAction(entry: { id: string; location: string; actionId: string; iconOnly?: boolean; sessions?: string[] }) {
+      if (entry.location === "top-bar") {
+        assert.equal(entry.actionId, "open-practice-companion");
+        assert.deepEqual(entry.sessions, ["teaching", "practice"]);
+        assert.equal(entry.iconOnly, true);
+      } else {
+        assert.equal(entry.location, "sidebar");
+        assert.equal(entry.actionId, "open-path-browser");
+      }
       registrations.push(entry.id);
       return () => { disposed.push(entry.id); };
     },
@@ -57,7 +72,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   const unmount = views.get("diagnostics")!.mount(container, signal.signal) as () => void;
   return {
     container, unactivate, unmount, registrations, disposed,
-    openView: () => { action?.(); return orders.open; }, abort: () => signal.abort(),
+    openView: () => { actions.get("open-path-browser")?.({}); return orders.open; }, abort: () => signal.abort(),
     check: () => check!(), widgetDisposals: () => widgetDisposals,
   };
 }

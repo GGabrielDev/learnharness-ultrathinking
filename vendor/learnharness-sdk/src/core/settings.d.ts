@@ -31,7 +31,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { CacheRetention } from "@earendil-works/pi-ai";
 import type { ModelRole } from "../../config.ts";
 import { type SearchEngineId } from "./search.ts";
-import { type DictationLanguage } from "./dictation.ts";
+import { type DictationEngineId, type DictationLanguage, type GroqDictationModel } from "./dictation.ts";
 import { type FileAccessSettings } from "./file-access.ts";
 import { type AppearanceColorOverrides } from "./themes.ts";
 /** The schema version this code understands. Bump ONLY for breaking shape
@@ -235,8 +235,14 @@ export interface GeneralSettings {
 }
 /** One app-wide dictation preference, shared by every composer. */
 export interface DictationSettings {
+    /** Absent preserves existing Deepgram setups; selection is never inferred from other keys. */
+    engine?: DictationEngineId;
     language?: DictationLanguage;
+    customBaseUrl?: string;
+    customModel?: string;
+    groqModel?: GroqDictationModel;
 }
+export declare function sanitizeDictationSettings(raw: Record<string, unknown>): DictationSettings;
 /** Agent settings — everything about the non-conversation machinery. */
 export interface AgentSettings {
     /** Maximum simultaneous background-worker model requests (default 8).
@@ -288,6 +294,28 @@ export interface MdRenderingSettings {
     /** Color for *italic* spans (default #ffffff). */
     italicColor?: string | null;
 }
+/** The collapsible blocks whose starting state Appearance → Start expanded
+ *  sets (`expandByDefault` is the factory value) and whose chat shortcut
+ *  flips every block of the kind for the page load. */
+export declare const DISCLOSURES: {
+    readonly userThinking: {
+        readonly expandByDefault: true;
+        readonly action: "toggle-user-thinking";
+        readonly label: "Your thinking";
+    };
+    readonly why: {
+        readonly expandByDefault: false;
+        readonly action: "toggle-why";
+        readonly label: "Why explanations";
+    };
+    readonly agentThinking: {
+        readonly expandByDefault: false;
+        readonly action: "toggle-agent-thinking";
+        readonly label: "Agent thinking";
+    };
+};
+export type DisclosureKind = keyof typeof DISCLOSURES;
+export declare const DISCLOSURE_KINDS: DisclosureKind[];
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
 export interface AppearanceSettings {
     /** The active theme id (core/themes.ts presets or a custom file under
@@ -322,6 +350,9 @@ export interface AppearanceSettings {
      *  expanded (wide content; question/answers side by side). Default true. */
     adaptiveQuestions?: boolean;
     mdRendering?: MdRenderingSettings;
+    /** Which DISCLOSURES kinds start expanded; an absent kind takes its
+     *  factory value. */
+    expandByDefault?: Partial<Record<DisclosureKind, boolean>>;
 }
 /** Transcript width bounds (rem). The minimum is the default composer
  *  width; the slider's top step before Full is the maximum. */
@@ -404,6 +435,10 @@ export interface UserSettings {
     claudeCode?: {
         enabled?: boolean;
     };
+    /** Explicit app-wide opt-in for Antigravity ACP CLI; absent/invalid is off. */
+    antigravity?: {
+        enabled?: boolean;
+    };
     agent?: AgentSettings;
     /** The strong/cheap/vision model slots (model slots wave, 2026-09-20). */
     models?: ModelsSettings;
@@ -441,6 +476,7 @@ export interface FactorySettings {
             boldColor: string | null;
             italicColor: string | null;
         };
+        expandByDefault: Record<DisclosureKind, boolean>;
     };
     graph: Required<GraphSettings>;
     compaction: Required<CompactionSettings>;

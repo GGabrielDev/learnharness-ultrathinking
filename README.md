@@ -23,7 +23,7 @@ See [THIRD-PARTY.md](THIRD-PARTY.md) for provenance and licensing.
 
 ## Install and browse
 
-1. Install LearnHarness **0.7.0 or newer** and Learning Path **1.0.0**.
+1. Install LearnHarness **0.9.0 or newer** and Learning Path **1.0.0**.
 2. In LearnHarness's **Settings → Community plugins**, locate the plugins
    directory. Copy the built `dist/` to
    `<plugins-directory>/learnharness-ultrathinking/dist/`, next to
@@ -100,7 +100,7 @@ Up to 100 attempts per plan are stored atomically in Ultrathinking's own
 `data/attempts/<planId>/<attemptId>.json`, with path/unit IDs and a source-anchor
 snapshot. There are no model calls, background jobs, schedules, or writes to
 Learning Path or native sessions. See the [fixture smoke harness](scripts/smoke/README.md)
-for the M0–M5 checks and live-verification limits.
+for the M0–M5.5 checks and live-verification limits.
 
 ## Native sessions from a saved practice plan
 
@@ -121,12 +121,13 @@ pages of 25; this bounds the projection, not the SDK’s full summary read.
 The companion and host reads are separate snapshots: a link can still change
 after verification.
 
-The pinned LearnHarness v0.7.0 SDK does not expose native-session creation or
-cross-plugin navigation. To create or attach a chat, open **Learning Path**
-in the host sidebar and use the controls for the plan’s unit. Return via
-**Ultrathinking → Saved practice plans** and reopen your plan. The SDK supports
-opening this plugin’s own view, but this release uses that manual return flow
-rather than adding chat-level return actions or tutor instructions/tools.
+The pinned LearnHarness v0.9.0 SDK still does not expose native-session
+creation or cross-plugin navigation to Learning Path. To create or attach a
+chat, open **Learning Path** in the host sidebar and use the controls for the
+plan’s unit. Inside a saved Teaching or Practice session, use the
+**Ultrathinking** top-bar action described below to open the companion panel and
+jump back to a linked saved plan. Manual sidebar navigation remains available.
+There are no native chat writes, tutor instructions, or automatic tool calls.
 
 ## Artifacts and feedback
 
@@ -174,7 +175,77 @@ reject a deleted reference as stale or an unavailable/unreadable provider as
 unavailable, and do not write an artifact or invoke a model on rejection. These
 actions never modify Learning Path.
 
+## In-session companion (LearnHarness 0.9.0)
+
+Ultrathinking requires LearnHarness **0.9.0** (`apiVersion: 1`) and declares the
+Lucide `brain` icon. In a saved Teaching or Practice session, the host shows an
+icon-only **Open Ultrathinking companion** top-bar action (also available from
+Keyboard Settings; no default chord is assigned). It opens a restorable
+right-hand side panel; the host remembers layout intent only, so the panel
+reloads authoritative state on mount and on `onResync`. Live host events are
+only invalidation hints and their payloads are never trusted as data.
+
+The panel resolves saved plans linked to the active session using the bounded
+scan of at most 100 saved plans and returns at most 25 candidates. It
+distinguishes verified links, multiple plans (you choose explicitly), no linked
+plan, missing host session, changed session type, stale or unlinked Learning
+Path units, unverified links when host summaries or Learning Path are
+unavailable, unavailable Learning Path, corrupt records, and newer schemas.
+For the selected plan it shows the objective, method, attempt status, unit and
+source anchor when Learning Path still resolves it, and evidence requirements.
+Records are read-only snapshots; the panel never writes plans, sessions, or
+Learning Path.
+
+**Open saved practice plan** jumps to the selected plan in the existing Saved
+practice plans view. Because `openView` accepts only this plugin’s view ID,
+selection uses a bounded in-memory per-window handoff: one plan ID, 30-second
+lifetime, consumed once by the destination mount. No plan ID or learner text
+is persisted globally or written to storage. If the handoff expires or the
+window reloads, Saved practice plans opens normally without selecting a plan.
+
+### Explicit tutor-text excerpts
+
+In a Teaching or Practice transcript, select persisted tutor text and choose
+**Tutor text (AI)** **Save tutor excerpt** from the selection toolbar (alongside
+native Cite and Ask). The action opens the companion panel at the exact
+captured session page and adds a pending capture form. Nothing is saved until
+you explicitly choose:
+
+- a linked saved plan or **No linked plan** (an explicit session observation);
+  ambiguous links require a choice and zero links show that no plan is attached;
+- learner intent: retrieval or drill seed, feedback note, or session observation;
+- an optional bounded label and note; and
+- the provenance acknowledgement that selected tutor text is AI/tutor text, not
+  human feedback or verified performance evidence.
+
+Unsaved capture fields stay in window-local plugin memory for repeated panel
+mounts and aborts, bounded to 3 pending selections per session and 12 per window. Saving rejects
+invalid input and unlinked, stale, corrupt, incompatible, or unverifiable plan
+links. Saved excerpts live atomically and versioned in
+`data/excerpts/<sessionId>/<excerptId>.json` (schema version 1, at most 25 per
+session). Each record keeps the exact selected text (up to 4,000 characters),
+session ID/kind, source message ID and UTF-16 selector offsets with bounded
+prefix/suffix, learner intent, optional label/note, timestamp, and a fixed
+`tutor_text` provenance marker. This provenance is distinct from M5 artifact AI
+critique (which records the configured model and fixed rubric) and from human,
+environment, or audience feedback; it never claims real-world verification.
+The excerpt action uses detached host selection data, not DOM scraping, does
+not dump the transcript, does not call a model, and does not write native chat
+or Learning Path records.
+
+The panel lists saved excerpts for the session in a host-controlled disclosure,
+renders the bounded excerpt with the host Markdown widget, and exposes source
+metadata in an anchored popover. Saved excerpts remain readable when Learning
+Path is unavailable; corrupt and newer-schema files are reported as unread by
+the list and are never rewritten. Unsaved pending selections are not persisted
+across app restarts. The panel does not create native sessions, open other
+plugins’ views, or mutate curriculum/session data.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md). Model-generated drill variants and interleaved
 sets across units are not part of this build.
+
+A real-host, live-browser smoke run for the 0.9.0 in-session panel and selection
+action was not executed in this environment; fixture and SDK-double tests cover
+the plugin’s public API plumbing and storage behavior, not live host rendering.
