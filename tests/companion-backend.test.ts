@@ -179,7 +179,7 @@ test("resolves multiple linked saved plans with context, bounded scan and explic
 
 test("distinguishes unverified, provider-unavailable and host-unavailable links without transcript reads", (t) => {
   const host = setup(t);
-  const fixtureText = host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
+  host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
   host.setNative([{ id: "chat-a", kind: "teach" }, { id: "chat-b", kind: "teach" }]);
   const plan = host.createPlan();
   host.remember(plan.id, "chat-a");
@@ -346,11 +346,12 @@ test("persists explicit tutor excerpts with provenance, validates input and surv
   assert.equal(excerpt.label, "Seed");
   assert.equal(excerpt.note, "Try this later");
   assert.ok(Number.isFinite(Date.parse(excerpt.createdAt)));
-  assert.equal(host.reads(), readsBefore, "saving an excerpt does not read session summaries");
+  assert.equal(host.reads(), readsBefore + 1, "saving rechecks the live native session summary");
   const file = path.join(host.excerptFolder("chat-a"), `${excerpt.id}.json`);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), excerpt);
   assert.deepEqual(fs.readdirSync(host.excerptFolder("chat-a")), [`${excerpt.id}.json`]);
 
+  const readsBeforeNoPlan = host.reads();
   const noPlan = host.excerpt(validExcerpt("chat-a", null, {
     text: "Another excerpt", intent: "session_observation", source: { kind: "message", messageId: "message-2" },
     selector: { start: 0, end: 15, prefix: "", suffix: " next" }, label: "", note: "",
@@ -359,6 +360,7 @@ test("persists explicit tutor excerpts with provenance, validates input and surv
   if (noPlan.status !== "excerpt") throw new Error("no-plan excerpt not saved");
   assert.equal(noPlan.excerpt.planId, null);
   assert.equal(noPlan.excerpt.intent, "session_observation");
+  assert.equal(host.reads(), readsBeforeNoPlan + 1, "no-plan saves also recheck the native session");
 
   host.restart();
   const listed = host.excerpt({ kind: "list", sessionId: "chat-a" });
@@ -413,7 +415,7 @@ test("excerpt listing surfaces corrupt and newer records and enforces the per-se
   assert.equal(fs.readFileSync(root, "utf8"), "not a directory");
 });
 
-test("excerpt saves verify explicit plan links and refuse invalid, stale or unverified links", (t) => {
+test("excerpt saves require current verifiable plan links and refuse invalid, stale or unverified links without writing", (t) => {
   const host = setup(t);
   host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
   host.setNative([{ id: "chat-a", kind: "teach" }]);
@@ -422,15 +424,17 @@ test("excerpt saves verify explicit plan links and refuse invalid, stale or unve
   host.remember(remembered.id, "chat-a");
 
   assert.deepEqual(host.excerpt(validExcerpt("chat-a", randomUUID())), { status: "plan_not_found" });
+  host.setNative([{ id: "chat-a", kind: "teach" }, { id: "chat-other", kind: "teach" }]);
   assert.deepEqual(host.excerpt(validExcerpt("chat-other", remembered.id)), { status: "plan_unlinked" });
+  host.setNative([{ id: "chat-a", kind: "practice" }]);
   assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id, { sessionKind: "practice" })), { status: "kind_changed" });
+  host.setNative([{ id: "chat-a", kind: "teach" }]);
 
-  // Provider-only link becomes unverifiable when Learning Path is unavailable.
+  // Remembered associations are not accepted when Learning Path cannot verify the path/node.
   fs.rmSync(host.providerData, { recursive: true, force: true });
-  const rememberedOffline = host.excerpt(validExcerpt("chat-a", remembered.id));
-  assert.equal(rememberedOffline.status, "excerpt");
-  assert.equal(rememberedOffline.status === "excerpt" ? rememberedOffline.excerpt.planId : null, remembered.id);
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "provider_unavailable" });
   assert.deepEqual(host.excerpt(validExcerpt("chat-a", providerOnly.id)), { status: "provider_unavailable" });
+  assert.equal(fs.existsSync(host.excerptFolder("chat-a")), false, "unverified plan saves do not write excerpts");
 
   // Corrupt remembered associations are distinguished from unlinked.
   const sessionFile = host.sessionFile(remembered.id);
@@ -449,6 +453,8 @@ test("excerpt saves verify explicit plan links and refuse invalid, stale or unve
     for (const node of record.path.modules[0].nodes) node.interleavesNodeIds = [];
   });
   assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "plan_stale" });
+  fs.rmSync(host.recordPath);
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "plan_stale" });
 
   // Corrupt and newer plan records are refused without writes.
   host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
@@ -459,8 +465,70 @@ test("excerpt saves verify explicit plan links and refuse invalid, stale or unve
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 }));
   assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "plan_incompatible" });
   assert.equal(fs.readFileSync(planFile, "utf8"), JSON.stringify({ schemaVersion: 2 }));
-  const files = fs.existsSync(host.excerptFolder("chat-a")) ? fs.readdirSync(host.excerptFolder("chat-a")) : [];
-  assert.equal(files.length, 1, "only the remembered offline excerpt was written");
+  fs.writeFileSync(planFile, `${JSON.stringify(remembered, null, 2)}\n`);
+
+  // Corrupt and newer Learning Path path records are unverifiable without writes.
+  fs.writeFileSync(host.recordPath, "{");
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "provider_unavailable" });
+  assert.equal(fs.readFileSync(host.recordPath, "utf8"), "{");
+  fs.writeFileSync(host.recordPath, JSON.stringify({ schemaVersion: 2 }));
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", remembered.id)), { status: "provider_unavailable" });
+  assert.equal(fs.readFileSync(host.recordPath, "utf8"), JSON.stringify({ schemaVersion: 2 }));
+  assert.equal(fs.existsSync(host.excerptFolder("chat-a")), false, "rejected plan saves wrote nothing");
+
+  // A current provider path/node and native session accept the explicit plan choice.
+  host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
+  const accepted = host.excerpt(validExcerpt("chat-a", remembered.id));
+  assert.equal(accepted.status, "excerpt");
+  assert.equal(accepted.status === "excerpt" ? accepted.excerpt.planId : null, remembered.id);
+  const files = fs.readdirSync(host.excerptFolder("chat-a"));
+  assert.equal(files.length, 1, "only the verified save wrote an excerpt");
+});
+
+test("excerpt saves recheck the live native session after panel resolution and reject without writing", (t) => {
+  const host = setup(t);
+  const fixtureText = host.putFixture((record) => { record.path.modules[0].nodes[0].childSessions = [link("chat-a")]; });
+  host.setNative([{ id: "chat-a", kind: "teach" }]);
+  const plan = host.createPlan();
+  host.remember(plan.id, "chat-a");
+
+  const resolvedBefore = resolved(host.resolve({ kind: "resolve", chatId: "chat-a", sessionKind: "teaching" }));
+  assert.equal(resolvedBefore.state, "linked");
+  assert.equal(resolvedBefore.candidates[0]?.availability, "verified");
+
+  // The native session disappears after the panel snapshot: linked and no-plan saves reject.
+  host.setNative([]);
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", plan.id)), { status: "session_missing" });
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", null)), { status: "session_missing" });
+  assert.equal(fs.existsSync(host.excerptFolder("chat-a")), false, "missing-session saves write nothing");
+
+  // The native session changes kind after the panel snapshot.
+  host.setNative([{ id: "chat-a", kind: "practice" }]);
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", plan.id)), { status: "session_kind_changed" });
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", null)), { status: "session_kind_changed" });
+  assert.equal(fs.existsSync(host.excerptFolder("chat-a")), false, "changed-kind saves write nothing");
+
+  // Host summary reads can fail independently of Learning Path.
+  host.setHostThrows(true);
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", plan.id)), { status: "session_unavailable" });
+  assert.deepEqual(host.excerpt(validExcerpt("chat-a", null)), { status: "session_unavailable" });
+  assert.equal(fs.existsSync(host.excerptFolder("chat-a")), false, "unavailable-host saves write nothing");
+
+  // After both native session and plan links revalidate, linked and explicit no-plan saves succeed.
+  host.setHostThrows(false);
+  host.setNative([{ id: "chat-a", kind: "teach" }]);
+  const linked = host.excerpt(validExcerpt("chat-a", plan.id));
+  assert.equal(linked.status, "excerpt");
+  const noPlan = host.excerpt(validExcerpt("chat-a", null, {
+    source: { kind: "message", messageId: "message-2" }, text: "No-plan excerpt", intent: "session_observation", label: "", note: "",
+  }));
+  assert.equal(noPlan.status, "excerpt");
+  if (noPlan.status === "excerpt") {
+    assert.equal(noPlan.excerpt.planId, null);
+    assert.equal(noPlan.excerpt.sessionKind, "teaching");
+  }
+  assert.equal(fs.readdirSync(host.excerptFolder("chat-a")).length, 2, "only revalidated saves wrote excerpts");
+  assert.equal(host.raw(), fixtureText);
 });
 
 test("companion operations are read-only against Learning Path and stop after activation abort", (t) => {

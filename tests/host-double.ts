@@ -2,8 +2,8 @@
  * tests exercise the same public ctx.ui methods and signal scope as a host. */
 import type {
   PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
-  PluginInputProps, PluginMarkdownProps, PluginPopoverProps, PluginSelectProps, PluginTextareaProps, PluginUi,
-  PluginWidgetOptions,
+  PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps, PluginMarkdownProps, PluginPopoverProps,
+  PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetOptions,
 } from "learnharness-plugin-api";
 
 export interface HostWidgetRecord {
@@ -223,7 +223,7 @@ export function createHostUiDouble(document: Document): HostUiDouble {
         }
       };
       const cleanup = () => { unmountContent(); };
-      return construct("mountDisclosure", container, props, options, wrapper, (el, current, active) => {
+      return construct("mountDisclosure", container, props, options, wrapper, (_el, current, active) => {
         trigger.addEventListener("click", () => {
           if (!active()) return;
           const value = current();
@@ -245,6 +245,30 @@ export function createHostUiDouble(document: Document): HostUiDouble {
       element.className = "host-markdown";
       return construct("mountMarkdown", container, props, options, element, () => {}, (el, value) => {
         el.textContent = value.text;
+      });
+    },
+    highlightCode(props: PluginHighlightCodeProps, options: PluginWidgetOptions) {
+      let cancelled = false;
+      let settled = false;
+      calls.push({
+        method: "highlightCode", props, signal: options.signal,
+        get disposed() { return cancelled; },
+      });
+      return new Promise<PluginHighlightCodeResult>((resolve, reject) => {
+        const abort = () => {
+          if (settled) return;
+          cancelled = true;
+          settled = true;
+          reject(options.signal.reason ?? new DOMException("Highlighting was cancelled.", "AbortError"));
+        };
+        if (options.signal.aborted) { abort(); return; }
+        options.signal.addEventListener("abort", abort, { once: true });
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          options.signal.removeEventListener("abort", abort);
+          resolve({ status: "plain", reason: "unavailable" });
+        });
       });
     },
     openPopover(anchor: HTMLElement, props: PluginPopoverProps, options: PluginWidgetOptions) {

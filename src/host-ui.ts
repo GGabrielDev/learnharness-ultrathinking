@@ -3,8 +3,8 @@
  * disposed explicitly on section teardown. */
 import type {
   PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
-  PluginInputProps, PluginMarkdownProps, PluginPopoverProps, PluginSelectProps, PluginTextareaProps, PluginUi,
-  PluginWidgetHandle,
+  PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps, PluginMarkdownProps, PluginPopoverProps,
+  PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetHandle,
 } from "learnharness-plugin-api";
 
 export interface HostUiScope {
@@ -17,12 +17,18 @@ export interface HostUiScope {
   disclosure(container: HTMLElement, props: PluginDisclosureProps): PluginFocusableWidgetHandle<PluginDisclosureProps>;
   markdown(container: HTMLElement, props: PluginMarkdownProps): PluginWidgetHandle<PluginMarkdownProps>;
   popover(anchor: HTMLElement, props: PluginPopoverProps): PluginWidgetHandle<PluginPopoverProps>;
+  highlightCode(props: PluginHighlightCodeProps): Promise<PluginHighlightCodeResult>;
   dispose(): void;
 }
 
 export function createHostUi(ui: PluginUi, signal: AbortSignal): HostUiScope {
   const disposals = new Set<() => void>();
   const options = { signal };
+  const scopeController = new AbortController();
+  const abortScope = () => { if (!scopeController.signal.aborted) scopeController.abort(signal.reason); };
+  if (signal.aborted) abortScope();
+  else signal.addEventListener("abort", abortScope, { once: true });
+  const scopedSignal = AbortSignal.any([signal, scopeController.signal]);
   function track<P>(handle: PluginWidgetHandle<P>): PluginWidgetHandle<P> {
     let disposed = false;
     const dispose = () => {
@@ -62,7 +68,15 @@ export function createHostUi(ui: PluginUi, signal: AbortSignal): HostUiScope {
     disclosure: (container, props) => trackFocusable(ui.mountDisclosure(container, props, options)),
     markdown: (container, props) => track(ui.mountMarkdown(container, props, options)),
     popover: (anchor, props) => track(ui.openPopover(anchor, props, options)),
+    async highlightCode(props) {
+      if (signal.aborted || scopeController.signal.aborted) {
+        throw new DOMException("Highlighting was cancelled.", "AbortError");
+      }
+      return ui.highlightCode(props, { signal: scopedSignal });
+    },
     dispose() {
+      signal.removeEventListener("abort", abortScope);
+      abortScope();
       for (const dispose of [...disposals].reverse()) {
         try { dispose(); } catch { /* Host teardown continues for remaining widgets. */ }
       }

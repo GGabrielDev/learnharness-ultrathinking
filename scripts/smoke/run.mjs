@@ -103,6 +103,10 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(missingSession.status, "resolved");
   assert.equal(missingSession.state, "missing");
   assert.equal(missingSession.candidates[0].availability, "session_missing");
+  assert.deepEqual(call(EXCERPT_OPERATION, { ...excerptDraft,
+    source: { kind: "message", messageId: "smoke-message-missing" }, text: "Missing session excerpt", intent: "retrieval_seed",
+    selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" }), { status: "session_missing" });
+  assert.equal(call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" }).total, 1);
   const pending = call(ATTEMPT_OPERATION, { kind: "generate", planId, revision: updated.plan.revision, format: "free_recall", count: 2 });
   assert.equal(pending.status, "attempt");
   assert.equal(pending.attempt.state, "pending");
@@ -131,11 +135,16 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(offlineCompanion.state, "provider_unavailable");
   assert.equal(offlineCompanion.candidates[0].availability, "unverified");
   assert.equal(offlineCompanion.candidates[0].sourceAnchor, null);
-  const offlineExcerpt = call(EXCERPT_OPERATION, { ...excerptDraft,
+  assert.deepEqual(call(EXCERPT_OPERATION, { ...excerptDraft,
+    source: { kind: "message", messageId: "smoke-message-2" }, text: "Offline tutor excerpt", intent: "retrieval_seed",
+    selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" }), { status: "provider_unavailable" });
+  assert.equal(call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" }).total, 1);
+  const offlineExcerpt = call(EXCERPT_OPERATION, { ...excerptDraft, planId: null,
     source: { kind: "message", messageId: "smoke-message-2" }, text: "Offline tutor excerpt", intent: "retrieval_seed",
     selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" });
   assert.equal(offlineExcerpt.status, "excerpt");
-  assert.equal(offlineExcerpt.excerpt.planId, planId);
+  assert.equal(offlineExcerpt.excerpt.planId, null);
+  assert.equal(offlineExcerpt.excerpt.intent, "retrieval_seed");
   const offlineSessions = call(SESSION_OPERATION, sessionList);
   assert.equal(offlineSessions.status, "list");
   assert.equal(offlineSessions.discovery, "provider_unavailable");

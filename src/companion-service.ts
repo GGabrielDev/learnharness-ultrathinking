@@ -171,6 +171,23 @@ export function registerCompanion(
   }
 
   type LinkCheck = { readonly ok: true } | { readonly ok: false; readonly status: ExcerptFailure };
+  type SessionCheck = LinkCheck;
+
+  /** Re-read the live public host session summary at save time without requesting transcripts. */
+  function verifyNativeSession(chatId: string, sessionKind: SessionKind): SessionCheck {
+    let summaries: unknown;
+    try { summaries = ctx.learning.listSessions(); }
+    catch { return { ok: false, status: "session_unavailable" }; }
+    if (!Array.isArray(summaries)) return { ok: false, status: "session_unavailable" };
+    let liveKind: SessionKind | undefined;
+    for (const summary of summaries) {
+      if (!isHostSessionSummary(summary) || summary.id !== chatId) continue;
+      liveKind = summary.kind === "teach" ? "teaching" : "practice";
+      break;
+    }
+    if (liveKind === undefined) return { ok: false, status: "session_missing" };
+    return liveKind === sessionKind ? { ok: true } : { ok: false, status: "session_kind_changed" };
+  }
 
   function verifyPlanLink(planId: string, chatId: string, sessionKind: SessionKind): LinkCheck {
     const planRead = practice.get(planId);
@@ -190,41 +207,41 @@ export function registerCompanion(
     else if (stored.status === "unavailable") linkIssue = "links_unavailable";
     const remembered = stored.status === "record" ? stored.record.find((entry) => entry.chatId === chatId) : undefined;
 
-    const providerState = provider.available() ? "ready" : "provider_unavailable";
-    if (providerState === "ready") {
-      const unit = provider.sessionUnit(planRead.plan.pathId, planRead.plan.nodeId);
-      if (unit.status === "ready") {
-        const link = unit.links.find((entry) => entry.chatId === chatId);
-        if (link) return link.kind === sessionKind ? { ok: true } : { ok: false, status: "kind_changed" };
-        if (linkIssue) return { ok: false, status: linkIssue };
-        if (remembered) return remembered.kind === sessionKind ? { ok: false, status: "plan_unlinked" } : { ok: false, status: "kind_changed" };
-        return { ok: false, status: "plan_unlinked" };
-      }
-      if (unit.status === "unit_missing") {
-        if (remembered && remembered.kind !== sessionKind) return { ok: false, status: "kind_changed" };
-        return { ok: false, status: "plan_stale" };
-      }
+    if (!provider.available()) return { ok: false, status: linkIssue ?? "provider_unavailable" };
+    const unit = provider.sessionUnit(planRead.plan.pathId, planRead.plan.nodeId);
+    if (unit.status === "unit_missing") return { ok: false, status: "plan_stale" };
+    if (unit.status !== "ready") return { ok: false, status: linkIssue ?? "provider_unavailable" };
+    const link = unit.links.find((entry) => entry.chatId === chatId);
+    if (!link) {
+      if (linkIssue) return { ok: false, status: linkIssue };
+      if (remembered) return { ok: false, status: remembered.kind === sessionKind ? "plan_unlinked" : "kind_changed" };
+      return { ok: false, status: "plan_unlinked" };
     }
-    if (linkIssue) return { ok: false, status: linkIssue };
-    if (remembered) return remembered.kind === sessionKind ? { ok: true } : { ok: false, status: "kind_changed" };
-    return { ok: false, status: "provider_unavailable" };
+    return link.kind === sessionKind ? { ok: true } : { ok: false, status: "kind_changed" };
   }
 
   function excerptsCall(input: unknown): ExcerptResult {
     active();
     const request: ExcerptRequest | null = readExcerptRequest(input);
     if (!request) return { status: "invalid" };
-    try {
-      if (request.kind === "list") return excerpts.list(request.sessionId);
-      if (request.planId !== null) {
-        const link = verifyPlanLink(request.planId, request.sessionId, request.sessionKind);
-        if (!link.ok) return { status: link.status };
-        active();
-      }
-      return excerpts.create(request);
-    } catch {
-      return { status: "unavailable" };
+    if (request.kind === "list") {
+      try { return excerpts.list(request.sessionId); }
+      catch { return { status: "unavailable" }; }
     }
+    let session: SessionCheck;
+    try { session = verifyNativeSession(request.sessionId, request.sessionKind); }
+    catch { session = { ok: false, status: "session_unavailable" }; }
+    if (!session.ok) return { status: session.status };
+    active();
+    if (request.planId !== null) {
+      let link: LinkCheck;
+      try { link = verifyPlanLink(request.planId, request.sessionId, request.sessionKind); }
+      catch { link = { ok: false, status: "plan_unavailable" }; }
+      if (!link.ok) return { status: link.status };
+      active();
+    }
+    try { return excerpts.create(request); }
+    catch { return { status: "unavailable" }; }
   }
 
   const unregisterPlans = ctx.handle(SESSION_PLAN_OPERATION, resolvePlans);

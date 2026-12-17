@@ -492,6 +492,7 @@ test("selection capture requires explicit intent, provenance acknowledgement and
   ]);
   assert.ok(first.container.textContent?.includes("Tutor text (AI)"));
   assert.ok(first.container.textContent?.includes("not human feedback and not verified performance evidence"));
+  assert.ok(first.container.textContent?.includes("Saving rechecks that this native session still exists with this type and records its session ID and type."));
   const preview = first.container.querySelector('blockquote[aria-label="Selected tutor text"]');
   assert.equal(preview?.textContent, selectionWithSignal.text);
   assert.ok(first.container.textContent?.includes("practice session chat-1"));
@@ -622,6 +623,7 @@ test("captures an explicit no-plan excerpt and preserves drafts when the mount a
   const first = mountPanel(double, { signal: controller, sessionId: "chat-1", kind: "practice" });
   await tick();
   assert.ok(first.container.textContent?.includes("No linked saved plan will be attached."));
+  assert.ok(first.container.textContent?.includes("Saving still rechecks the native session and records its ID and type."));
   assert.ok(first.container.textContent?.includes("No saved practice plan is linked to this session."));
   assert.equal(Array.from(first.container.querySelectorAll('select[aria-label="Linked saved plan for excerpt"]')).length, 0,
     "no plan selector is shown when no plan is linkable; no plan is explicit");

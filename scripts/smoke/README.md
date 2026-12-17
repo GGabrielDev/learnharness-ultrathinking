@@ -30,12 +30,14 @@ and the checked-in synthetic Velora fixture. It asserts:
   AI boundary and offline interpretation behavior are covered by SDK doubles in
   unit tests, not live inference.
 - M5.5 companion: resolve a linked saved plan for a synthetic native session,
-  reject forged provenance, persist an explicit bounded tutor excerpt across
-  restart, keep remembered links visible but unverified when Learning Path is
-  offline, and report corrupt or newer-schema excerpt files without rewriting
-  them. Side-panel, selection-action, resync, host-UI widget, and bounded
-  plan-handoff behavior are covered by SDK-double DOM tests, not a live host
-  or browser.
+  reject forged provenance and missing-session saves, persist an explicit
+  bounded tutor excerpt across restart, reject plan-linked saves without a
+  current verifiable path/node when Learning Path is offline (while explicit
+  no-plan capture still works), keep remembered links visible but unverified
+  when Learning Path is offline, and report corrupt or newer-schema excerpt
+  files without rewriting them. Side-panel, selection-action, resync, host-UI
+  widget (including mount-scoped `highlightCode`), and bounded plan-handoff
+  behavior are covered by SDK-double tests, not a live host or browser.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass

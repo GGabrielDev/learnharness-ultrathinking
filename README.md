@@ -211,17 +211,27 @@ native Cite and Ask). The action opens the companion panel at the exact
 captured session page and adds a pending capture form. Nothing is saved until
 you explicitly choose:
 
-- a linked saved plan or **No linked plan** (an explicit session observation);
-  ambiguous links require a choice and zero links show that no plan is attached;
+- a linked saved plan or **No linked plan** (an explicit session observation;
+  the recorded native session source is still checked); ambiguous links require
+  a choice and zero links show that no plan is attached;
 - learner intent: retrieval or drill seed, feedback note, or session observation;
 - an optional bounded label and note; and
 - the provenance acknowledgement that selected tutor text is AI/tutor text, not
   human feedback or verified performance evidence.
 
 Unsaved capture fields stay in window-local plugin memory for repeated panel
-mounts and aborts, bounded to 3 pending selections per session and 12 per window. Saving rejects
-invalid input and unlinked, stale, corrupt, incompatible, or unverifiable plan
-links. Saved excerpts live atomically and versioned in
+mounts and aborts, bounded to 3 pending selections per session and 12 per window.
+Saving first re-reads the live native session summary through the public
+`learning.listSessions()` reader (summaries only, never transcripts): a missing
+session, changed session type, or unavailable host rejects the save with a
+distinct result and writes nothing. Any excerpt records the native session ID
+and type, so this source check applies to **No linked plan** observations too.
+A chosen plan must also resolve its current Learning Path path and node at save
+time: unlinked, stale or deleted path/node, corrupt or newer saved plan or
+provider record, changed-kind links, and an unavailable or unreadable Learning
+Path provider are rejected with their matching result and write nothing.
+Remembered associations are display-only when Learning Path is unavailable and
+are never accepted as plan-link verification. Saved excerpts live atomically and versioned in
 `data/excerpts/<sessionId>/<excerptId>.json` (schema version 1, at most 25 per
 session). Each record keeps the exact selected text (up to 4,000 characters),
 session ID/kind, source message ID and UTF-16 selector offsets with bounded

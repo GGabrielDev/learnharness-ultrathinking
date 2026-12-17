@@ -57,6 +57,9 @@ export type ExcerptFailure =
   | "links_incompatible"
   | "links_unavailable"
   | "kind_changed"
+  | "session_missing"
+  | "session_kind_changed"
+  | "session_unavailable"
   | "provider_unavailable";
 
 export type ExcerptListEntry =
@@ -90,17 +93,20 @@ export const excerptStatusText: Record<ExcerptFailure, string> = {
   corrupt: "The saved tutor excerpt is invalid and has not been changed.",
   incompatible: "The saved tutor excerpt was saved by a newer version and has not been changed.",
   unavailable: "Ultrathinking could not access its tutor excerpt store. Try again.",
-  plan_not_found: "The selected saved practice plan no longer exists.",
-  plan_unlinked: "The selected saved practice plan is no longer linked to this session.",
-  plan_stale: "The selected plan's unit is no longer available in Learning Path.",
-  plan_corrupt: "The selected saved practice plan is invalid and has not been changed.",
-  plan_incompatible: "The selected saved practice plan uses a newer schema and has not been changed.",
-  plan_unavailable: "The selected saved practice plan could not be read. Try again.",
-  links_corrupt: "The saved session associations are invalid and have not been changed.",
-  links_incompatible: "The saved session associations use a newer schema and have not been changed.",
-  links_unavailable: "Ultrathinking could not read its saved session associations. Try again.",
-  kind_changed: "The saved link's session type no longer matches this session.",
-  provider_unavailable: "Learning Path is unavailable, so this plan link cannot be verified. Choose no linked plan or restore Learning Path.",
+  plan_not_found: "The selected saved practice plan no longer exists. No excerpt was saved.",
+  plan_unlinked: "The selected saved practice plan is no longer linked to this session. No excerpt was saved.",
+  plan_stale: "The selected plan's Learning Path path or unit is no longer available, so this link cannot be verified. No excerpt was saved.",
+  plan_corrupt: "The selected saved practice plan is invalid and has not been changed. No excerpt was saved.",
+  plan_incompatible: "The selected saved practice plan uses a newer schema and has not been changed. No excerpt was saved.",
+  plan_unavailable: "The selected saved practice plan could not be read. Try again. No excerpt was saved.",
+  links_corrupt: "The saved session associations are invalid and have not been changed. No excerpt was saved.",
+  links_incompatible: "The saved session associations use a newer schema and have not been changed. No excerpt was saved.",
+  links_unavailable: "Ultrathinking could not read its saved session associations. Try again. No excerpt was saved.",
+  kind_changed: "The saved link's session type no longer matches this session. No excerpt was saved.",
+  session_missing: "This session was not found in LearnHarness's saved session summaries. No excerpt was saved.",
+  session_kind_changed: "This session's type no longer matches the captured session. No excerpt was saved.",
+  session_unavailable: "Ultrathinking could not check LearnHarness's saved session summaries. Try again. No excerpt was saved.",
+  provider_unavailable: "Learning Path is unavailable or unreadable, so this plan link cannot be verified. Save with no linked plan or restore Learning Path. No excerpt was saved.",
 };
 
 const loneSurrogate = /[\uD800-\uDFFF]/u;

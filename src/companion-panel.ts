@@ -390,7 +390,7 @@ function mountCompanionPanel(
     const badgeHost = el("div");
     card.append(badgeHost);
     captureScope.badge(badgeHost, { text: "Tutor text (AI)" });
-    card.append(el("p", "Selected from a native tutor transcript. This is AI/tutor text, not human feedback and not verified performance evidence."));
+    card.append(el("p", "Selected from a native tutor transcript. This is AI/tutor text, not human feedback and not verified performance evidence. Saving rechecks that this native session still exists with this type and records its session ID and type."));
     const preview = el("blockquote", bounded(draft.text, EXCERPT_LIMITS.text));
     preview.className = "ultrathinking-artifact-text";
     preview.setAttribute("aria-label", "Selected tutor text");
@@ -408,7 +408,7 @@ function mountCompanionPanel(
       const linkable = linkableCandidates();
       if (linkable.length === 0) {
         if (draft.planChoice !== null) drafts.update(sessionId, draft.key, { planChoice: null });
-        planBox.append(el("p", `No linked saved plan will be attached. ${sessionCompanionStateText[resolution.state]}`));
+        planBox.append(el("p", `No linked saved plan will be attached. This is an explicit session observation. ${sessionCompanionStateText[resolution.state]} Saving still rechecks the native session and records its ID and type.`));
       } else {
         planBox.append(el("p", "Linked saved plan"));
         const selectHost = el("div");
