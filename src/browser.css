@@ -32,3 +32,4 @@
 
 .ultrathinking-browser fieldset { display: grid; gap: 0.5rem; min-inline-size: 0; }
 .ultrathinking-browser textarea { resize: vertical; }
+.ultrathinking-artifact-text { white-space: pre-wrap; overflow-wrap: anywhere; }

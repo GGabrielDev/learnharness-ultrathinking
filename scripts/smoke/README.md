@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M4 backend smoke test:
+Run the deterministic M0–M5 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -22,6 +22,13 @@ and the checked-in synthetic Velora fixture. It asserts:
 - M4 sessions: match a unit link to an SDK session-summary double, remember
   it, refuse navigation when it disappears, and keep the association visible
   but unverified after reactivation with Learning Path removed.
+- M5 artifacts: reject missing evidence, persist the artifact and evidence
+  apart from learner-interpreted non-AI feedback, reject manually supplied AI
+  provenance, reject new submissions and critique with an unavailable provider
+  without writing artifacts or accessing inference, and reopen saved artifacts
+  and lists and record manual feedback while Learning Path is unavailable.
+  AI boundary and offline interpretation behavior are covered by SDK doubles in
+  unit tests, not live inference.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass
