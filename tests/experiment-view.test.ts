@@ -769,3 +769,249 @@ test("legacy attempts without task context are explicit and not backfilled from 
   assert.equal(host.resyncSubscriptions(), 0);
   assert.ok(host.ui.calls.every(({ disposed }) => disposed));
 });
+
+test("resync blocks attempt and creation mutations through list and detail reload phases", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(1), question: "Reload race target", createdAt: ts(0), attempts: [],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  typeInto(host, container, "Experiment question", "Draft stays during reload");
+  const startButton = requireButton(container, "Start attempt (save confidence)");
+  assert.equal(startButton.disabled, false);
+  assert.equal(requireButton(container, "Create experiment").disabled, false);
+  const listCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "list").length;
+  const getCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "get").length;
+  const releaseList = mock.holdNext("list");
+  const releaseDetail = mock.holdNext("get");
+  host.resync();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, listCallsBefore + 1);
+  assert.equal(startButton.disabled, true, "existing Start attempt is disabled as soon as the authoritative reload starts");
+  const lockedCreate = requireButton(container, "Create experiment");
+  assert.equal(lockedCreate.disabled, true, "creation is disabled while the list request is in flight");
+  lockedCreate.click();
+  startButton.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "create").length, 0);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 0);
+
+  releaseList();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "get").length, getCallsBefore + 1);
+  assert.equal(findButton(container, "Start attempt (save confidence)"), undefined,
+    "the detail fetch replaces the earlier detail controls with its loading state");
+  assert.equal(requireButton(container, "Create experiment").disabled, true,
+    "creation remains blocked until the detail fetch settles");
+  requireButton(container, "Create experiment").click();
+  startButton.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "create").length, 0);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 0);
+
+  releaseDetail();
+  await flush();
+  assert.equal(requireButton(container, "Start attempt (save confidence)").disabled, false);
+  assert.equal(requireButton(container, "Create experiment").disabled, false);
+  assert.equal(field<HTMLInputElement>(container, "Experiment question").value, "Draft stays during reload");
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "create").length, 0);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 0);
+
+  requireButton(container, "Start attempt (save confidence)").click();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 1);
+  assert.match(container.textContent ?? "", /Finish pending attempt/);
+  assert.equal(observeReadout(container, "Pre-feedback confidence for pending Before intervention attempt").textContent, "50%");
+  host.resync();
+  await flush();
+  assert.match(container.textContent ?? "", /Finish pending attempt/,
+    "a later authoritative reload preserves the acknowledged pending attempt");
+  assert.equal(observeReadout(container, "Pre-feedback confidence for pending Before intervention attempt").textContent, "50%");
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("explicit reload blocks creation through detail loading, then creates with the current revision", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(1), question: "Existing experiment", createdAt: ts(0), attempts: [],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const question = "Create safely after reload";
+  typeInto(host, container, "Experiment question", question);
+  const previousCreate = requireButton(container, "Create experiment");
+  assert.equal(previousCreate.disabled, false);
+  const listCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "list").length;
+  const getCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "get").length;
+  const releaseList = mock.holdNext("list");
+  const releaseDetail = mock.holdNext("get");
+  requireButton(container, "Reload experiments").click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, listCallsBefore + 1);
+  const blockedCreate = requireButton(container, "Create experiment");
+  assert.equal(previousCreate.disabled, true, "the earlier create control is disabled immediately");
+  assert.equal(blockedCreate.disabled, true);
+  previousCreate.click();
+  blockedCreate.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "create").length, 0);
+
+  releaseList();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "get").length, getCallsBefore + 1);
+  const detailBlockedCreate = requireButton(container, "Create experiment");
+  assert.equal(detailBlockedCreate.disabled, true, "creation stays disabled during the detail fetch");
+  detailBlockedCreate.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "create").length, 0);
+
+  releaseDetail();
+  await flush();
+  const readyCreate = requireButton(container, "Create experiment");
+  assert.equal(readyCreate.disabled, false);
+  assert.equal(field<HTMLInputElement>(container, "Experiment question").value, question);
+  const revision = mock.state().revision;
+  readyCreate.click();
+  await flush();
+  const creates = mock.experimentCalls.filter(({ kind }) => kind === "create");
+  assert.equal(creates.length, 1);
+  assert.deepEqual(creates[0], {
+    kind: "create", planId: plan.id, planRevision: plan.revision, revision, question,
+  });
+  assert.match(container.textContent ?? "", /Create safely after reload/);
+  assert.match(container.textContent ?? "", /Selected — Create safely after reload/);
+  await flush();
+  assert.match(container.textContent ?? "", /Selected — Create safely after reload/,
+    "the acknowledged creation remains selected and is not replaced by an older reload response");
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("resync during a detail fetch waits and reloads authoritative state after it settles", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(1), question: "Existing detail", createdAt: ts(0), attempts: [],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const listCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "list").length;
+  const getCallsBefore = mock.experimentCalls.filter(({ kind }) => kind === "get").length;
+  const releaseList = mock.holdNext("list");
+  const releaseDetail = mock.holdNext("get");
+  host.resync();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, listCallsBefore + 1);
+  mock.prependExperiment({ id: eid(2), question: "Authoritative while detail reloads", createdAt: ts(30), attempts: [] });
+  releaseList();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "get").length, getCallsBefore + 1);
+
+  host.resync();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, listCallsBefore + 1,
+    "a resync during the detail fetch waits rather than starting an overlapping reload");
+  releaseDetail();
+  await flush();
+  await flush();
+  assert.ok(mock.experimentCalls.filter(({ kind }) => kind === "list").length >= listCallsBefore + 2);
+  assert.ok(mock.experimentCalls.filter(({ kind }) => kind === "get").length >= getCallsBefore + 2);
+  assert.match(container.textContent ?? "", /Authoritative while detail reloads/);
+  assert.equal(requireButton(container, "Start attempt (save confidence)").disabled, false);
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("reload blocks completion and discard fields through both phases without losing drafts", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(1), question: "Pending reload form", createdAt: ts(0), attempts: [pending(aid(1), ts(1), 50)],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  typeInto(host, container, "Performance evidence (learner-reported)", "Draft evidence during a reload.");
+  typeInto(host, container, "Learner reflection", "Draft reflection during a reload.");
+  const completeButton = requireButton(container, "Save completed attempt");
+  const discardButton = requireButton(container, "Discard unfinished attempt");
+  assert.equal(completeButton.disabled, false);
+  assert.equal(discardButton.disabled, false);
+  const releaseList = mock.holdNext("list");
+  const releaseDetail = mock.holdNext("get");
+  host.resync();
+  await tick();
+  assert.equal(completeButton.disabled, true, "completion is disabled while the list reload is in flight");
+  assert.equal(discardButton.disabled, true, "discarding is disabled while the list reload is in flight");
+  assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").disabled, true);
+  assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").disabled, true);
+  completeButton.click();
+  discardButton.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 0);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "discard").length, 0);
+
+  releaseList();
+  await flush();
+  assert.equal(findButton(container, "Save completed attempt"), undefined);
+  assert.equal(findButton(container, "Discard unfinished attempt"), undefined);
+  completeButton.click();
+  discardButton.click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 0);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "discard").length, 0);
+
+  releaseDetail();
+  await flush();
+  assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value, "Draft evidence during a reload.");
+  assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").value, "Draft reflection during a reload.");
+  const readyComplete = requireButton(container, "Save completed attempt");
+  assert.equal(readyComplete.disabled, false);
+  assert.equal(requireButton(container, "Discard unfinished attempt").disabled, false);
+  readyComplete.click();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 1);
+  assert.match(container.textContent ?? "", /Attempt history \(1 completed\)/);
+  assert.doesNotMatch(container.textContent ?? "", /Finish pending attempt/);
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});

@@ -24,6 +24,7 @@ type ButtonHandle = PluginWidgetHandle<PluginButtonProps>;
 type TextareaHandle = PluginFocusableWidgetHandle<PluginTextareaProps>;
 type InputHandle = PluginFocusableWidgetHandle<PluginInputProps>;
 type SelectHandle = PluginFocusableWidgetHandle<PluginSelectProps>;
+type FieldHandle = InputHandle | TextareaHandle;
 
 interface FeedbackDraft {
   attribution: string;
@@ -39,6 +40,15 @@ interface StartState {
   phase: ExperimentPhase;
   method: ExperimentMethod;
   confidence: ConfidenceStop;
+}
+interface CompletionFieldOptions {
+  readonly scope: HostUiScope;
+  readonly parent: HTMLElement;
+  readonly label: string;
+  readonly getValue: () => string;
+  readonly max: number;
+  readonly setValue: (next: string) => void;
+  readonly rows?: number;
 }
 interface ExportState {
   experimentId: string;
@@ -173,6 +183,7 @@ export function mountExperiments(
   let listLoading = false;
   let actionBusy = false;
   let refreshQueued = false;
+  let fieldHandles: FieldHandle[] = [];
   let exportBusy = false;
   let loadGeneration = 0;
   let detailGeneration = 0;
@@ -188,12 +199,17 @@ export function mountExperiments(
   const completionDrafts = new Map<string, CompletionDraft>();
 
   let refreshCreate = () => {};
+  let refreshList = () => {};
   let refreshStart = () => {};
   let refreshComplete = () => {};
   let refreshExport = () => {};
+  // Mutations wait for authoritative reloads and detail reads so stale responses
+  // cannot replace a newer acknowledged write with an older snapshot.
+  const mutationsBlocked = () => actionBusy || listLoading || detailLoading;
   const refreshAllControls = () => {
     if (!live()) return;
     refreshCreate();
+    refreshList();
     refreshStart();
     refreshComplete();
     refreshExport();
@@ -204,7 +220,7 @@ export function mountExperiments(
   const loadButton = rootScope.button(toolbar, {
     label: "Load experiments", variant: "outline",
     onClick() {
-      if (!live() || listLoading || actionBusy) return;
+      if (!live() || mutationsBlocked()) return;
       opened = true;
       updateLoadButton();
       void refreshAll();
@@ -213,7 +229,7 @@ export function mountExperiments(
   function updateLoadButton(): void {
     loadButton.update({
       label: opened ? "Reload experiments" : "Load experiments",
-      disabled: opened && (listLoading || actionBusy),
+      disabled: opened && mutationsBlocked(),
     });
   }
 
@@ -283,9 +299,10 @@ export function mountExperiments(
     let buttonHandle: ButtonHandle | null = null;
     inputHandle = createScope.input(inputHost, {
       label: "Experiment question", value: createDraft, placeholder: "e.g. Does retrieval reduce missed steps?",
+      disabled: mutationsBlocked(),
       onChange(next) {
         if (!live()) return;
-        if (actionBusy) { inputHandle?.update({ value: createDraft }); return; }
+        if (mutationsBlocked()) { inputHandle?.update({ value: createDraft, disabled: true }); return; }
         const clipped = clipText(next, EXPERIMENT_LIMITS.question);
         if (clipped !== next) status.textContent = `Experiment question is limited to ${EXPERIMENT_LIMITS.question} characters.`;
         createDraft = clipped;
@@ -295,11 +312,15 @@ export function mountExperiments(
     });
     const actions = el("div");
     createHost.append(actions);
-    buttonHandle = createScope.button(actions, { label: "Create experiment", onClick: () => { void createExperiment(); } });
+    buttonHandle = createScope.button(actions, {
+      label: "Create experiment", disabled: mutationsBlocked(),
+      onClick: () => { void createExperiment(); },
+    });
     refreshCreate = () => {
       if (!live()) return;
-      inputHandle?.update({ disabled: actionBusy });
-      buttonHandle?.update({ disabled: actionBusy || createDraft.trim().length === 0 || createDraft.length > EXPERIMENT_LIMITS.question });
+      const locked = mutationsBlocked();
+      inputHandle?.update({ disabled: locked });
+      buttonHandle?.update({ disabled: locked || createDraft.trim().length === 0 || createDraft.length > EXPERIMENT_LIMITS.question });
     };
     refreshCreate();
   }
@@ -309,6 +330,7 @@ export function mountExperiments(
     listScope.dispose();
     listScope = createHostUi(ctx.ui, signal);
     listHost.replaceChildren();
+    refreshList = () => {};
     listHost.append(el("h5", "Saved experiments for this plan"));
     if (listFailure) { listHost.append(el("p", experimentStatusText[listFailure])); return; }
     if (!listState) { listHost.append(el("p", "Loading experiments…")); return; }
@@ -318,24 +340,31 @@ export function mountExperiments(
     }
     const list = el("ul");
     list.className = "ultrathinking-experiment-list";
+    const itemButtons: ButtonHandle[] = [];
     for (const item of listState.experiments) {
       const row = el("li");
       const selected = item.id === selectedExperimentId;
       const label = `${selected ? "Selected — " : ""}${clippedLabel(item.question, 90)} · ${item.completed} completed, ${item.pending} pending`;
-      listScope.button(row, {
-        label, variant: selected ? "default" : "outline",
+      itemButtons.push(listScope.button(row, {
+        label, variant: selected ? "default" : "outline", disabled: actionBusy || listLoading,
         onClick() {
-          if (!live() || actionBusy || selected) return;
+          if (!live() || actionBusy || listLoading || selected) return;
           selectExperiment(item.id);
         },
-      });
+      }));
       list.append(row);
     }
     listHost.append(list);
+    refreshList = () => {
+      if (!live()) return;
+      const locked = actionBusy || listLoading;
+      for (const button of itemButtons) button.update({ disabled: locked });
+    };
+    refreshList();
   }
 
   function selectExperiment(experimentId: string): void {
-    if (!live() || actionBusy || experimentId === selectedExperimentId) return;
+    if (!live() || actionBusy || listLoading || experimentId === selectedExperimentId) return;
     selectedExperimentId = experimentId;
     selectedExperiment = null;
     detailFailure = null;
@@ -357,6 +386,9 @@ export function mountExperiments(
       detailLoading = false;
       renderDetail();
       renderExport();
+      updateLoadButton();
+      refreshAllControls();
+      drainQueuedRefresh();
       return;
     }
     const current = ++detailGeneration;
@@ -365,6 +397,7 @@ export function mountExperiments(
     detailLoading = true;
     renderDetail();
     renderExport();
+    updateLoadButton();
     refreshAllControls();
     try {
       const result = await call({ kind: "get", planId, experimentId });
@@ -401,7 +434,9 @@ export function mountExperiments(
     } finally {
       if (live() && current === detailGeneration && experimentId === selectedExperimentId) {
         detailLoading = false;
+        updateLoadButton();
         refreshAllControls();
+        drainQueuedRefresh();
       }
     }
   }
@@ -436,7 +471,7 @@ export function mountExperiments(
   }
 
   function drainQueuedRefresh(): void {
-    if (!live() || !opened || !refreshQueued || listLoading || actionBusy) return;
+    if (!live() || !opened || !refreshQueued || mutationsBlocked()) return;
     refreshQueued = false;
     void refreshAll();
   }
@@ -451,13 +486,15 @@ export function mountExperiments(
 
   async function refreshAll(): Promise<void> {
     if (!live() || !opened) return;
-    if (listLoading || actionBusy) { refreshQueued = true; return; }
+    if (mutationsBlocked()) { refreshQueued = true; return; }
     refreshQueued = false;
     const current = ++loadGeneration;
+    ++compareGeneration;
     listLoading = true;
     detailLoading = true;
     listFailure = null;
     updateLoadButton();
+    refreshAllControls();
     status.textContent = "Loading experiments…";
     renderCreate();
     renderList();
@@ -531,7 +568,7 @@ export function mountExperiments(
   }
 
   async function createExperiment(): Promise<void> {
-    if (!live() || actionBusy || !plan || !listState) return;
+    if (!live() || mutationsBlocked() || !plan || !listState) return;
     const question = createDraft.trim();
     const request = readExperimentRequest({
       kind: "create", planId, planRevision: plan.revision, revision: journalRevision, question,
@@ -564,7 +601,7 @@ export function mountExperiments(
   }
 
   async function beginAttempt(): Promise<void> {
-    if (!live() || actionBusy || !plan || !listState || !selectedExperiment || !startState) return;
+    if (!live() || mutationsBlocked() || !plan || !listState || !selectedExperiment || !startState) return;
     const experimentId = selectedExperiment.id;
     const request = readExperimentRequest({
       kind: "begin", planId, planRevision: plan.revision, revision: journalRevision, experimentId,
@@ -597,7 +634,7 @@ export function mountExperiments(
   }
 
   async function completeAttempt(attemptId: string, draft: CompletionDraft): Promise<void> {
-    if (!live() || actionBusy || !plan || !selectedExperiment) return;
+    if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
     const issue = completionIssue(draft);
     if (issue) { status.textContent = issue; return; }
     const fields = completionFields(draft);
@@ -636,7 +673,7 @@ export function mountExperiments(
   }
 
   async function discardAttempt(attemptId: string): Promise<void> {
-    if (!live() || actionBusy || !plan || !selectedExperiment) return;
+    if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
     const experimentId = selectedExperiment.id;
     const request = readExperimentRequest({
       kind: "discard", planId, planRevision: plan.revision, revision: journalRevision, experimentId, attemptId,
@@ -673,6 +710,7 @@ export function mountExperiments(
     detailScope.dispose();
     detailScope = createHostUi(ctx.ui, signal);
     detailBody.replaceChildren();
+    fieldHandles = [];
     refreshStart = () => {};
     refreshComplete = () => {};
     detailBody.append(el("h5", "Selected experiment"));
@@ -728,11 +766,11 @@ export function mountExperiments(
     const phaseHost = el("div");
     host.append(phaseHost);
     phaseHandle = scope.segmentedControl(phaseHost, {
-      label: "Attempt phase", value: state.phase,
+      label: "Attempt phase", value: state.phase, disabled: mutationsBlocked(),
       options: (Object.keys(EXPERIMENT_PHASES) as ExperimentPhase[]).map((phase) => ({ value: phase, label: EXPERIMENT_PHASES[phase] })),
       onChange(next) {
         if (!live()) return;
-        if (actionBusy || !(next in EXPERIMENT_PHASES)) { phaseHandle?.update({ value: state.phase }); return; }
+        if (mutationsBlocked() || !(next in EXPERIMENT_PHASES)) { phaseHandle?.update({ value: state.phase, disabled: mutationsBlocked() }); return; }
         state.phase = next as ExperimentPhase;
         phaseHandle?.update({ value: state.phase });
         refreshStart();
@@ -742,12 +780,12 @@ export function mountExperiments(
     const methodHost = el("div");
     host.append(methodHost);
     methodHandle = scope.select(methodHost, {
-      label: "Practice method for attempt", value: state.method,
+      label: "Practice method for attempt", value: state.method, disabled: mutationsBlocked(),
       options: METHODS.map((method) => ({ value: method, label: EXPERIMENT_METHOD_LABELS[method] })),
       onChange(next) {
         if (!live()) return;
         const method = METHODS.find((item) => item === next);
-        if (actionBusy || !method) { methodHandle?.update({ value: state.method }); return; }
+        if (mutationsBlocked() || !method) { methodHandle?.update({ value: state.method, disabled: mutationsBlocked() }); return; }
         state.method = method;
         methodHandle?.update({ value: state.method });
         refreshStart();
@@ -757,10 +795,13 @@ export function mountExperiments(
     const confidenceHost = el("div");
     host.append(confidenceHost);
     confidenceHandle = scope.confidencePicker(confidenceHost, {
-      label: "Confidence before checking feedback", value: state.confidence,
+      label: "Confidence before checking feedback", value: state.confidence, disabled: mutationsBlocked(),
       onChange(next) {
         if (!live()) return;
-        if (actionBusy || !CONFIDENCE_STOPS.includes(next)) { confidenceHandle?.update({ value: state.confidence }); return; }
+        if (mutationsBlocked() || !CONFIDENCE_STOPS.includes(next)) {
+          confidenceHandle?.update({ value: state.confidence, disabled: mutationsBlocked() });
+          return;
+        }
         state.confidence = next;
         confidenceHandle?.update({ value: state.confidence });
         refreshStart();
@@ -770,31 +811,33 @@ export function mountExperiments(
     host.append(startHint);
     const actions = el("div");
     host.append(actions);
-    startButton = scope.button(actions, { label: "Start attempt (save confidence)", onClick: () => { void beginAttempt(); } });
+    startButton = scope.button(actions, {
+      label: "Start attempt (save confidence)", disabled: mutationsBlocked(),
+      onClick: () => { void beginAttempt(); },
+    });
     refreshStart = () => {
       if (!live() || selectedExperiment?.id !== experiment.id) return;
-      phaseHandle?.update({ disabled: actionBusy });
-      methodHandle?.update({ disabled: actionBusy });
-      confidenceHandle?.update({ disabled: actionBusy });
-      startButton?.update({ disabled: actionBusy });
+      const locked = mutationsBlocked();
+      phaseHandle?.update({ disabled: locked });
+      methodHandle?.update({ disabled: locked });
+      confidenceHandle?.update({ disabled: locked });
+      startButton?.update({ disabled: locked });
       if (startHint) startHint.textContent =
         "Start attempt captures the displayed confidence before evidence or feedback; confidence cannot be edited once the pending attempt starts.";
     };
     refreshStart();
   }
 
-  function completionTextArea(
-    scope: HostUiScope, parent: HTMLElement, label: string, getValue: () => string, max: number,
-    setValue: (next: string) => void, rows = 3,
-  ): TextareaHandle {
+  function completionTextArea(options: CompletionFieldOptions): TextareaHandle {
+    const { scope, parent, label, getValue, max, setValue, rows = 3 } = options;
     const host = el("div");
     parent.append(host);
     let handle!: TextareaHandle;
     handle = scope.textarea(host, {
-      label, value: getValue(), rows,
+      label, value: getValue(), rows, disabled: mutationsBlocked(),
       onChange(next) {
         if (!live()) return;
-        if (actionBusy) { handle.update({ value: getValue() }); return; }
+        if (mutationsBlocked()) { handle.update({ value: getValue(), disabled: true }); return; }
         const clipped = clipText(next, max);
         if (clipped !== next) status.textContent = `${label} is limited to ${max} characters.`;
         setValue(clipped);
@@ -802,20 +845,19 @@ export function mountExperiments(
         refreshComplete();
       },
     });
+    fieldHandles.push(handle);
     return handle;
   }
-  function completionInput(
-    scope: HostUiScope, parent: HTMLElement, label: string, getValue: () => string, max: number,
-    setValue: (next: string) => void,
-  ): InputHandle {
+  function completionInput(options: Omit<CompletionFieldOptions, "rows">): InputHandle {
+    const { scope, parent, label, getValue, max, setValue } = options;
     const host = el("div");
     parent.append(host);
     let handle!: InputHandle;
     handle = scope.input(host, {
-      label, value: getValue(),
+      label, value: getValue(), disabled: mutationsBlocked(),
       onChange(next) {
         if (!live()) return;
-        if (actionBusy) { handle.update({ value: getValue() }); return; }
+        if (mutationsBlocked()) { handle.update({ value: getValue(), disabled: true }); return; }
         const clipped = clipText(next, max);
         if (clipped !== next) status.textContent = `${label} is limited to ${max} characters.`;
         setValue(clipped);
@@ -823,6 +865,7 @@ export function mountExperiments(
         refreshComplete();
       },
     });
+    fieldHandles.push(handle);
     return handle;
   }
 
@@ -852,17 +895,24 @@ export function mountExperiments(
     host.append(el("p", "Confidence is already saved for this pending attempt and cannot be changed here. Now record what you actually did, what you observed, and your interpretation. Performance evidence is learner-reported and not verified by Ultrathinking."));
     renderTaskContext(scope, host, pending.taskContext);
     host.append(el("p", `Performance evidence — what did you actually do and observe? (${EXPERIMENT_LIMITS.evidence} characters max)`));
-    completionTextArea(scope, host, "Performance evidence (learner-reported)", () => form.evidence, EXPERIMENT_LIMITS.evidence,
-      (next) => { form.evidence = next; });
+    completionTextArea({
+      scope, parent: host, label: "Performance evidence (learner-reported)", getValue: () => form.evidence,
+      max: EXPERIMENT_LIMITS.evidence, setValue: (next) => { form.evidence = next; },
+    });
     host.append(el("p", `Error categories (optional, comma-separated; up to ${EXPERIMENT_LIMITS.errorCategories} unique categories, ${EXPERIMENT_LIMITS.errorCategory} characters each). Categories are compared by phase ignoring letter case; no score is calculated.`));
-    completionInput(scope, host, "Error categories", () => form.errorText, 600, (next) => { form.errorText = next; });
+    completionInput({
+      scope, parent: host, label: "Error categories", getValue: () => form.errorText, max: 600,
+      setValue: (next) => { form.errorText = next; },
+    });
 
     let feedbackDisclosure!: PluginWidgetHandle<PluginDisclosureProps>;
     feedbackDisclosure = scope.disclosure(host, {
       label: "Feedback by provenance (optional)",
       expanded: false,
-      onChange(expanded) { if (live()) feedbackDisclosure.update({ expanded }); },
+      disabled: mutationsBlocked(),
+      onChange(expanded) { if (live() && !mutationsBlocked()) feedbackDisclosure.update({ expanded }); },
       content(body, childSignal) {
+        const fieldStart = fieldHandles.length;
         const childScope = createHostUi(ctx.ui, childSignal);
         body.append(el("p", "Record feedback you received, one item per source. These are learner-recorded provenance labels. AI feedback is not independent performance evidence."));
         for (const provenance of PROVENANCES) {
@@ -879,33 +929,51 @@ export function mountExperiments(
             ? "Record feedback from an AI system here. It is not human, environmental or audience evidence and is not performance evidence."
             : `Record ${label.toLowerCase()} feedback and name who or what supplied it.`));
           card.append(el("p", `Source (${EXPERIMENT_LIMITS.attribution} characters max)`));
-          completionInput(childScope, card, `${label} feedback source`, () => form.feedback[provenance].attribution,
-            EXPERIMENT_LIMITS.attribution, (next) => { form.feedback[provenance].attribution = next; });
+          completionInput({
+            scope: childScope, parent: card, label: `${label} feedback source`,
+            getValue: () => form.feedback[provenance].attribution,
+            max: EXPERIMENT_LIMITS.attribution, setValue: (next) => { form.feedback[provenance].attribution = next; },
+          });
           card.append(el("p", `Feedback (${EXPERIMENT_LIMITS.feedback} characters max)`));
-          completionTextArea(childScope, card, `${label} feedback`, () => form.feedback[provenance].text,
-            EXPERIMENT_LIMITS.feedback, (next) => { form.feedback[provenance].text = next; }, 2);
+          completionTextArea({
+            scope: childScope, parent: card, label: `${label} feedback`,
+            getValue: () => form.feedback[provenance].text,
+            max: EXPERIMENT_LIMITS.feedback, setValue: (next) => { form.feedback[provenance].text = next; }, rows: 2,
+          });
         }
-        return () => childScope.dispose();
+        return () => {
+          fieldHandles.splice(fieldStart);
+          childScope.dispose();
+        };
       },
     });
 
     host.append(el("p", `Learner reflection (${EXPERIMENT_LIMITS.reflection} characters max) — what does this attempt suggest about whether the method helped? This is your interpretation, not a mastery verdict.`));
-    completionTextArea(scope, host, "Learner reflection", () => form.reflection, EXPERIMENT_LIMITS.reflection,
-      (next) => { form.reflection = next; });
+    completionTextArea({
+      scope, parent: host, label: "Learner reflection", getValue: () => form.reflection,
+      max: EXPERIMENT_LIMITS.reflection, setValue: (next) => { form.reflection = next; },
+    });
     const hint = el("p");
     host.append(hint);
     const actions = el("div");
     host.append(actions);
-    const completeButton = scope.button(actions, { label: "Save completed attempt", onClick: () => { void completeAttempt(pending.id, form); } });
+    const completeButton = scope.button(actions, {
+      label: "Save completed attempt", disabled: mutationsBlocked(),
+      onClick: () => { void completeAttempt(pending.id, form); },
+    });
     const discardButton = scope.button(actions, {
-      label: "Discard unfinished attempt", variant: "outline", onClick: () => { void discardAttempt(pending.id); },
+      label: "Discard unfinished attempt", variant: "outline", disabled: mutationsBlocked(),
+      onClick: () => { void discardAttempt(pending.id); },
     });
     refreshComplete = () => {
       if (!live() || selectedExperiment?.id !== experiment.id) return;
+      const locked = mutationsBlocked();
       const issue = completionIssue(form);
       hint.textContent = issue ?? "Ready to save this completed attempt.";
-      completeButton.update({ disabled: actionBusy || issue !== null });
-      discardButton.update({ disabled: actionBusy });
+      for (const handle of fieldHandles) handle.update({ disabled: locked });
+      feedbackDisclosure.update({ disabled: locked });
+      completeButton.update({ disabled: locked || issue !== null });
+      discardButton.update({ disabled: locked });
     };
     refreshComplete();
   }
@@ -1180,11 +1248,12 @@ export function mountExperiments(
       exportHost.append(el("p", "Export includes this experiment record and its comparison counts as JSON. Existing records remain readable offline; Learning Path is never changed."));
       let exportButton: ButtonHandle | null = null;
       exportButton = scope.button(actionHost, {
-        label: "Export this experiment (JSON)", variant: "outline", onClick: () => { void exportExperiment(); },
+        label: "Export this experiment (JSON)", variant: "outline", disabled: mutationsBlocked() || exportBusy,
+        onClick: () => { void exportExperiment(); },
       });
       refreshExport = () => {
         if (!live() || selectedExperiment?.id !== selectedExperimentId) return;
-        exportButton?.update({ disabled: actionBusy || exportBusy || detailLoading });
+        exportButton?.update({ disabled: mutationsBlocked() || exportBusy });
       };
       refreshExport();
       return;
@@ -1202,20 +1271,24 @@ export function mountExperiments(
       onChange(next) { area.update({ value: saved.content }); if (next !== saved.content && live()) status.textContent = "The export snapshot is read-only."; },
     });
     const downloadBtn = scope.button(actionHost, {
-      label: "Download export JSON", variant: "outline",
-      onClick() { if (live()) downloadExport(saved); },
+      label: "Download export JSON", variant: "outline", disabled: mutationsBlocked() || exportBusy,
+      onClick() { if (live() && !mutationsBlocked()) downloadExport(saved); },
     });
-    const copyBtn = scope.button(actionHost, { label: "Copy export JSON", variant: "outline", onClick() { void copyExport(saved); } });
+    const copyBtn = scope.button(actionHost, {
+      label: "Copy export JSON", variant: "outline", disabled: mutationsBlocked() || exportBusy,
+      onClick() { if (live() && !mutationsBlocked()) void copyExport(saved); },
+    });
     refreshExport = () => {
       if (!live()) return;
-      downloadBtn.update({ disabled: exportBusy || actionBusy });
-      copyBtn.update({ disabled: exportBusy || actionBusy });
+      const locked = mutationsBlocked() || exportBusy;
+      downloadBtn.update({ disabled: locked });
+      copyBtn.update({ disabled: locked });
     };
     refreshExport();
   }
 
   async function exportExperiment(): Promise<void> {
-    if (!live() || exportBusy || actionBusy || !selectedExperimentId) return;
+    if (!live() || exportBusy || mutationsBlocked() || !selectedExperimentId) return;
     const experimentId = selectedExperimentId;
     const request = readExperimentRequest({ kind: "export", planId, experimentId });
     if (!request) { status.textContent = experimentStatusText.invalid; return; }
@@ -1255,7 +1328,7 @@ export function mountExperiments(
       const view = container.ownerDocument.defaultView;
       const BlobCtor = view?.Blob ?? globalThis.Blob;
       const urlApi = view?.URL ?? globalThis.URL;
-      if (typeof BlobCtor !== "function" || typeof urlApi?.createObjectURL !== "function") {
+      if (!BlobCtor || !urlApi?.createObjectURL) {
         status.textContent = "Download is not available here. Select and copy the JSON from the read-only text box.";
         return;
       }
@@ -1278,7 +1351,7 @@ export function mountExperiments(
     try {
       const view = container.ownerDocument.defaultView;
       const clipboard = view?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
-      if (!clipboard || typeof clipboard.writeText !== "function") throw new Error("Clipboard unavailable.");
+      if (!clipboard?.writeText) throw new Error("Clipboard unavailable.");
       await clipboard.writeText(saved.content);
       if (live()) status.textContent = "Experiment export JSON copied.";
     } catch {
