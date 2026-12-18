@@ -34,7 +34,7 @@ export function openDirectPracticeStore(dataDirectory: string) {
     if (!unitTitle || request.planRevision !== plan.revision || request.revision !== revision || revision >= Number.MAX_SAFE_INTEGER) {
       return { status: "conflict" };
     }
-    if (attempts.length >= MAX_DIRECT_ATTEMPTS) return { status: "limit" };
+    if (request.kind === "submit" && attempts.length >= MAX_DIRECT_ATTEMPTS) return { status: "limit" };
     const now = new Date().toISOString();
     const updatedAt = journal && journal.updatedAt > now ? journal.updatedAt : now;
     const attempt: DirectAttempt | null = request.kind === "submit" ? {

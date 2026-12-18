@@ -18,20 +18,29 @@ interface Draft {
 }
 export interface DirectDrafts {
   get(key: string): Draft | undefined;
-  put(key: string, draft: Draft): void;
+  put(key: string, draft: Draft): boolean;
   discard(key: string): void;
   subscribe(key: string, listener: () => void): () => void;
   touch(key: string): void;
   clear(): void;
 }
-/** Never evict learner input silently. At capacity, new editors are read-only. */
+/** Never evict learner input silently. Only dirty or in-flight drafts hold one of 12 slots. */
 export function createDirectDrafts(): DirectDrafts {
   const drafts = new Map<string, Draft>();
   const listeners = new Map<string, Set<() => void>>();
   const emit = (key: string) => { for (const listener of [...(listeners.get(key) ?? [])]) listener(); };
   return {
     get: (key) => drafts.get(key),
-    put(key, draft) { if (drafts.has(key) || drafts.size < 12) drafts.set(key, draft); },
+    put(key, draft) {
+      const existing = drafts.get(key);
+      if (!draft.dirty && !draft.saving) {
+        if (existing === draft || (existing && !existing.dirty && !existing.saving)) drafts.delete(key);
+        return drafts.has(key) || drafts.size < 12;
+      }
+      if (!existing && drafts.size >= 12) return false;
+      drafts.set(key, draft);
+      return true;
+    },
     discard(key) { drafts.delete(key); emit(key); },
     subscribe(key, listener) {
       let set = listeners.get(key);
@@ -95,7 +104,8 @@ export function mountDirectPractice(
       if (!active()) return;
       const current = drafts.get(draftKey);
       if (current) { draft = current; refresh(); }
-      else { draft = null; void reload(); }
+      else if (draft?.dirty || draft?.saving) { draft = null; void reload(); }
+      else { refresh(); }
     });
     let formScope = createHostUi(ctx.ui, childSignal);
     let historyScope = createHostUi(ctx.ui, childSignal);
@@ -124,16 +134,27 @@ export function mountDirectPractice(
         account: draft.account.trim(), observedErrors: draft.observedErrors.trim(), constraints: draft.constraints.trim(), feedback,
       } });
     }
+    function markDirty(target: Draft): boolean {
+      const wasDirty = target.dirty;
+      target.dirty = true;
+      if (drafts.put(draftKey, target)) return true;
+      target.dirty = wasDirty;
+      status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
+      return false;
+    }
     function textField(fieldScope: HostUiScope, parent: HTMLElement, label: string, value: string, limit: number,
       accept: (next: string) => void, multiline = true): void {
       parent.append(el("p", `${label} (${limit} characters max)`));
       const host = el("div"); parent.append(host);
       // Keep drafts bounded even when the host field allows arbitrary input.
+      let current = value;
       const change = (next: string) => {
         if (!active() || !draft || draft.saving) return;
         const cut = next.slice(0, limit);
         const text = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
-        accept(text); draft.dirty = true; handle.update({ value: text }); refresh();
+        if (!markDirty(draft)) { handle.update({ value: current }); return; }
+        current = text;
+        accept(text); handle.update({ value: text }); refresh();
         if (next.length > limit) status.textContent = `${label} is limited to ${limit} characters.`;
       };
       const handle = multiline
@@ -150,7 +171,8 @@ export function mountDirectPractice(
         options: Object.entries(DIRECT_TASKS).map(([kind, task]) => ({ value: kind, label: task.label })),
         onChange(next) {
           if (!active() || value.saving || !Object.hasOwn(DIRECT_TASKS, next)) return;
-          value.task = newTask(next as TaskKind); value.dirty = true;
+          if (!markDirty(value)) { select.update({ value: value.task.kind }); return; }
+          value.task = newTask(next as TaskKind);
           select.update({ value: next }); buildForm();
         },
       });
@@ -164,8 +186,9 @@ export function mountDirectPractice(
           label: item.label, checked: item.checked,
           onChange(checked) {
             if (!active() || value.saving) return;
+            if (!markDirty(value)) { checkbox.update({ checked: item.checked }); return; }
             value.task = { ...value.task, checklist: value.task.checklist.map((entry, position) => position === index ? { ...entry, checked } : entry) };
-            value.dirty = true; checkbox.update({ checked }); refresh();
+            checkbox.update({ checked }); refresh();
           },
         });
       });
@@ -194,7 +217,8 @@ export function mountDirectPractice(
         label: "Discard local evidence draft", variant: "outline",
         onClick() {
           if (!active() || value.saving || !saved) return;
-          drafts.discard(draftKey); draft = blankDraft(saved.revision, saved.active); drafts.put(draftKey, draft);
+          if (drafts.get(draftKey) === value) drafts.discard(draftKey);
+          draft = blankDraft(saved.revision, saved.active);
           status.textContent = "Local evidence draft discarded. Saved records are unchanged."; buildForm();
         },
       });
@@ -275,8 +299,7 @@ export function mountDirectPractice(
         plan = planResult.plan; saved = result;
         const existing = drafts.get(draftKey);
         draft = existing?.dirty || existing?.saving ? existing : blankDraft(result.revision, result.active);
-        drafts.put(draftKey, draft);
-        if (drafts.get(draftKey) !== draft) {
+        if (!drafts.put(draftKey, draft)) {
           draft = null; status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
           formHost.replaceChildren(); buildHistory(); return;
         }
@@ -293,7 +316,13 @@ export function mountDirectPractice(
       const input = request(kind);
       if (!input) { status.textContent = directStatusText.invalid; return; }
       const savingDraft = draft;
-      savingDraft.saving = true; refresh();
+      savingDraft.saving = true;
+      if (!drafts.put(draftKey, savingDraft)) {
+        savingDraft.saving = false; refresh();
+        status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
+        return;
+      }
+      refresh();
       status.textContent = "Saving external practice…";
       try {
         const result = await call(input);
@@ -311,13 +340,19 @@ export function mountDirectPractice(
           }
         } else if (active()) status.textContent = statusFor(result);
       } catch { if (active()) status.textContent = directStatusText.unavailable; }
-      finally { savingDraft.saving = false; drafts.touch(draftKey); if (active()) refresh(); }
+      finally {
+        savingDraft.saving = false;
+        if (!savingDraft.dirty && drafts.get(draftKey) === savingDraft) drafts.discard(draftKey);
+        drafts.touch(draftKey);
+        if (active()) refresh();
+      }
     }
     const offResync = ctx.onResync(() => { if (active()) void reload(); });
     const cleanup = () => {
       if (ended) return;
       ended = true; ++generation; ++detailGeneration;
       childSignal.removeEventListener("abort", cleanup); offResync(); offDraft();
+      if (draft && !draft.dirty && !draft.saving && drafts.get(draftKey) === draft) drafts.discard(draftKey);
       toolbarScope.dispose(); formScope.dispose(); historyScope.dispose(); detailScope.dispose(); body.replaceChildren();
     };
     childSignal.addEventListener("abort", cleanup, { once: true });

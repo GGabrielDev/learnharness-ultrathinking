@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { PluginSidePanelContext } from "learnharness-plugin-api";
 import { COMPANION_PANEL_ID, COMPANION_SELECTION_ACTION_ID, registerCompanionFrontend } from "../src/companion-panel.ts";
 import { DIRECT_OPERATION, newTask, type DirectList, type DirectRequest } from "../src/direct-practice.ts";
+import { createDirectDrafts } from "../src/direct-practice-view.ts";
 import { EXCERPT_OPERATION } from "../src/excerpts.ts";
 import { createPlanHandoff } from "../src/plan-handoff.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
@@ -153,6 +154,29 @@ test("remount during checklist save waits for the result and retains the account
   assert.equal(writes.length, 1);
   assert.equal(first.root.textContent, "");
   second.controller.abort(); unregister();
+});
+
+test("clean direct-practice drafts do not consume capacity and discard releases a dirty slot", () => {
+  const drafts = createDirectDrafts();
+  const makeDraft = (dirty: boolean) => ({ revision: 1, task: newTask("direct"), account: "", observedErrors: "", constraints: "",
+    feedback: { human: { attribution: "", text: "" }, environment: { attribution: "", text: "" }, audience: { attribution: "", text: "" } },
+    dirty, saving: false });
+  for (let index = 0; index < 12; index += 1) {
+    const clean = makeDraft(false);
+    assert.equal(drafts.put(`clean-${index}`, clean), true);
+    assert.equal(drafts.get(`clean-${index}`), undefined, "pristine editors do not reserve draft slots");
+  }
+  for (let index = 0; index < 12; index += 1) {
+    const dirty = makeDraft(true);
+    dirty.account = `Unsaved account ${index}`;
+    assert.equal(drafts.put(`dirty-${index}`, dirty), true);
+  }
+  assert.equal(drafts.put("dirty-overflow", makeDraft(true)), false);
+  const retained = drafts.get("dirty-0");
+  assert.ok(retained);
+  drafts.discard("dirty-0");
+  assert.equal(drafts.put("dirty-overflow", makeDraft(true)), true);
+  assert.equal(drafts.get("dirty-1")?.account, "Unsaved account 1", "other unsaved work remains intact");
 });
 
 test("a selected transfer seed uses the exact selection target and only the explicit tutor excerpt operation", async () => {

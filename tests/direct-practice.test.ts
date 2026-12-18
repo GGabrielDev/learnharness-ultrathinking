@@ -180,6 +180,26 @@ test("rechecks plan path/node and native session link before writes; reads remai
   assert.equal(fs.existsSync(host.file), false);
 });
 
+test("keeps checklist editable after the attempt history reaches its limit", (t) => {
+  const host = setup(t);
+  let revision = 0;
+  for (let index = 0; index < 20; index += 1) {
+    const saved = host.call(submitRequest(host.plan, revision));
+    assert.equal(saved.status, "attempt", `attempt ${index + 1}`);
+    revision += 1;
+  }
+  assert.deepEqual(host.call(submitRequest(host.plan, revision)), { status: "limit" });
+  assert.deepEqual(host.call(checklistRequest(host.plan, revision, "audience", false)), { status: "saved" });
+  const saved = host.call({ kind: "list", planId: host.plan.id });
+  assert.equal(saved.status, "list");
+  if (saved.status === "list") {
+    assert.equal(saved.entries.length, 20);
+    assert.equal(saved.revision, revision + 1);
+    assert.equal(saved.active?.kind, "audience");
+    assert.deepEqual(saved.active?.checklist.map(({ checked }) => checked), [true, true, false]);
+  }
+});
+
 test("refuses corrupt and newer direct-practice records without rewriting them", (t) => {
   const host = setup(t);
   const taskSave = host.call(checklistRequest(host.plan, 0, "audience"));
