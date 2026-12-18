@@ -1,5 +1,6 @@
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { registerArtifactReviews } from "./artifact-service.ts";
+import { registerDirectPractice } from "./direct-practice-service.ts";
 import { registerCompanion } from "./companion-service.ts";
 import { ATTEMPT_OPERATION, readAttemptRequest } from "./attempt.ts";
 import type { AttemptResult } from "./attempt.ts";
@@ -94,9 +95,11 @@ export function activate(ctx: PluginBackendContext): () => void {
   });
   const disposeSessions = registerPlanSessions(ctx, practice, provider);
   const disposeArtifacts = registerArtifactReviews(ctx, practice, provider);
+  const disposeDirectPractice = registerDirectPractice(ctx, practice, provider);
   const disposeCompanion = registerCompanion(ctx, practice, provider);
   return () => {
     disposeCompanion();
+    disposeDirectPractice();
     disposeArtifacts();
     disposeSessions();
     disposeAttempts();

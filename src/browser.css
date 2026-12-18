@@ -33,3 +33,10 @@
 .ultrathinking-browser fieldset { display: grid; gap: 0.5rem; min-inline-size: 0; }
 .ultrathinking-browser textarea { resize: vertical; }
 .ultrathinking-artifact-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.ultrathinking-direct { min-inline-size: 0; overflow-wrap: anywhere; }
+.ultrathinking-direct :is(h4, h5, p) { margin-block: 0.5rem 0.25rem; }
+.ultrathinking-direct-check { display: flex; gap: 0.5rem; justify-content: space-between; align-items: center; }
+.ultrathinking-direct-feedback { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
+.ultrathinking-direct input:not([type="checkbox"]) { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
+.ultrathinking-direct input:focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 2px; }

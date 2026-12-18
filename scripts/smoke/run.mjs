@@ -8,6 +8,7 @@ import { ATTEMPT_OPERATION } from "../../src/attempt.ts";
 import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
+import { DIRECT_OPERATION, newTask } from "../../src/direct-practice.ts";
 import { EXCERPT_OPERATION, EXCERPT_PROVENANCE } from "../../src/excerpts.ts";
 import { PRACTICE_OPERATION } from "../../src/practice.ts";
 import { SESSION_PLAN_OPERATION } from "../../src/session-companion.ts";
@@ -97,7 +98,37 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const excerptList = call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" });
   assert.equal(excerptList.status, "list");
   assert.equal(excerptList.total, 1);
+  const direct = (input) => call(DIRECT_OPERATION, { planId, ...input });
+  const checklist = { kind: "checklist", task: newTask("audience"), revision: 0, planRevision: updated.plan.revision,
+    session: { chatId: "smoke-chat", sessionKind: "teaching" } };
+  assert.deepEqual(direct(checklist), { status: "saved" });
+  dispose(); dispose = activate(context);
+  const active = direct({ kind: "list" });
+  assert.deepEqual(active.active, checklist.task);
+  assert.doesNotMatch(JSON.stringify(active), /rubric|debrief|hint|Velora/);
+  const feedback = ["human", "environment", "audience"].map((provenance) => ({
+    provenance, attribution: `Synthetic ${provenance}`, text: "Try a second example.",
+  }));
+  const report = { ...checklist, kind: "submit", revision: active.revision,
+    task: { ...active.active, checklist: active.active.checklist.map((item) => ({ ...item, checked: true })) },
+    evidence: { account: "I demonstrated a new case.", observedErrors: "Missed a step.", constraints: "Five minutes.", feedback } };
+  assert.deepEqual(direct({ ...report, evidence: { ...report.evidence, account: "" } }), { status: "invalid" });
+  const submitted = direct(report);
+  assert.equal(submitted.status, "attempt");
+  assert.equal(submitted.attempt.origin, "learner_reported");
+  assert.deepEqual(submitted.attempt.feedback, feedback);
+  assert.ok(submitted.attempt.review.debrief);
+  const directFile = path.join(pluginData, "direct-practice", `${planId}.json`);
+  const directBytes = fs.readFileSync(directFile, "utf8");
+  assert.equal(JSON.parse(directBytes).nodeId, node.id);
+  assert.equal(JSON.parse(directBytes).pathId, pathId);
+  assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
+  fs.rmSync(pathFile);
+  assert.deepEqual(direct({ ...report, revision: 2 }), { status: "stale" });
+  assert.ok(!fs.existsSync(pathFile));
+  fs.writeFileSync(pathFile, pathBytes);
   nativeSessions = [];
+  assert.deepEqual(direct({ ...report, revision: 2 }), { status: "session_missing" });
   assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "missing" });
   const missingSession = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
   assert.equal(missingSession.status, "resolved");
@@ -130,6 +161,10 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), updated);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
   nativeSessions = [{ id: "smoke-chat", kind: "teach" }];
+  assert.equal(direct({ kind: "list" }).entries.length, 1);
+  assert.deepEqual(direct({ kind: "get", id: submitted.attempt.id }), submitted);
+  assert.deepEqual(direct({ ...checklist, revision: 2 }), { status: "provider_unavailable" });
+  assert.equal(fs.readFileSync(directFile, "utf8"), directBytes);
   const offlineCompanion = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
   assert.equal(offlineCompanion.status, "resolved");
   assert.equal(offlineCompanion.state, "provider_unavailable");
@@ -199,7 +234,7 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart", "m5.5-session-plan-resolution-explicit-tutor-excerpts-offline-restart-corrupt-newer"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart", "m5.5-session-plan-resolution-explicit-tutor-excerpts-offline-restart-corrupt-newer", "m6-direct-checklist-transfer-feedback-revalidation-offline-restart"] }, null, 2));
 } finally {
   try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }

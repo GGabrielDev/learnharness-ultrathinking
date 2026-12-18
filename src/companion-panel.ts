@@ -1,10 +1,11 @@
 import type {
   PluginButtonProps, PluginCheckboxProps, PluginDisclosureProps, PluginFocusableWidgetHandle, PluginFrontendContext,
-  PluginInputProps, PluginPopoverProps, PluginSelectProps, PluginSelection, PluginSidePanelContext, PluginTextareaProps,
+  PluginInputProps, PluginSelectProps, PluginSelection, PluginSidePanelContext, PluginTextareaProps,
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createCaptureDrafts, type CaptureDraft, type CaptureDrafts } from "./capture-drafts.ts";
 import { createHostUi } from "./host-ui.ts";
+import { createDirectDrafts, mountDirectPractice, type DirectDrafts } from "./direct-practice-view.ts";
 import { EXCERPT_INTENTS, EXCERPT_INTENT_LABELS, EXCERPT_LIMITS, EXCERPT_OPERATION, excerptStatusText, isExcerptToken } from "./excerpts.ts";
 import type { ExcerptRecord, ExcerptRequest, ExcerptResult } from "./excerpts.ts";
 import type { PlanHandoff } from "./plan-handoff.ts";
@@ -49,11 +50,12 @@ export function selectionDisabledReason(selection: PluginSelection): string | nu
 
 export function registerCompanionFrontend(ctx: PluginFrontendContext, handoff: PlanHandoff): () => void {
   const drafts = createCaptureDrafts();
+  const directDrafts = createDirectDrafts();
   const panel = ctx.registerSidePanel({
     id: COMPANION_PANEL_ID,
     title: "Ultrathinking",
     mount(container, context) {
-      return mountCompanionPanel(ctx, container, context, handoff, drafts);
+      return mountCompanionPanel(ctx, container, context, handoff, drafts, directDrafts);
     },
   });
   const unregisterAction = ctx.registerAction({
@@ -106,6 +108,7 @@ export function registerCompanionFrontend(ctx: PluginFrontendContext, handoff: P
     unregisterAction();
     panel.dispose();
     drafts.clear();
+    directDrafts.clear();
   };
 }
 
@@ -115,6 +118,7 @@ function mountCompanionPanel(
   context: PluginSidePanelContext,
   handoff: PlanHandoff,
   drafts: CaptureDrafts,
+  directDrafts: DirectDrafts,
 ): () => void {
   const signal = context.signal;
   if (signal.aborted) return () => {};
@@ -177,11 +181,14 @@ function mountCompanionPanel(
   status.setAttribute("role", "status");
   const planHost = el("section");
   planHost.setAttribute("aria-label", "Linked practice plan");
+  const directHost = el("div");
+  let directPlanId: string | null = null;
+  let disposeDirect: (() => void) | undefined;
   const captureHost = el("section");
   captureHost.setAttribute("aria-label", "Selected tutor text");
   const excerptsHost = el("section");
   excerptsHost.setAttribute("aria-label", "Saved tutor excerpts");
-  root.append(status, planHost, captureHost, excerptsHost);
+  root.append(status, planHost, directHost, captureHost, excerptsHost);
 
   let resolution: SessionPlansResult | null = null;
   let excerptsResult: ExcerptResult | null = null;
@@ -217,8 +224,20 @@ function mountCompanionPanel(
     }
   }
 
+  // Keep the editor mounted across invalidation of the same plan; it owns its
+  // disclosure lifetime and reloads its own records on resync.
+  function syncDirectPractice(): void {
+    if (directPlanId === selectedPlanId) return;
+    disposeDirect?.();
+    directPlanId = selectedPlanId;
+    disposeDirect = directPlanId ? mountDirectPractice(ctx, directHost, {
+      planId: directPlanId, drafts: directDrafts, signal, session: { chatId: sessionId, sessionKind },
+    }) : undefined;
+  }
+
   function renderPlanContext(): void {
     if (!live()) return;
+    syncDirectPractice();
     planContextScope.dispose();
     planContextScope = createHostUi(ctx.ui, signal);
     if (!planContextHost) return;
@@ -236,9 +255,9 @@ function mountCompanionPanel(
     if (candidate.sourceAnchor) {
       planContextHost.append(el("p", `Source anchor: ${anchorText(candidate.sourceAnchor)}`));
     } else {
-      const reason = candidate.unitState === "stale" ? "the unit is no longer in Learning Path"
-        : candidate.unitState === "provider_unavailable" ? "Learning Path is unavailable"
-          : "the unit could not be verified";
+      let reason = "the unit could not be verified";
+      if (candidate.unitState === "stale") reason = "the unit is no longer in Learning Path";
+      if (candidate.unitState === "provider_unavailable") reason = "Learning Path is unavailable";
       planContextHost.append(el("p", `Source anchor unavailable: ${reason}.`));
     }
     planContextHost.append(el("p", plan.evidence.trim() ? `Evidence requirements: ${plan.evidence}` : "Evidence requirements: None recorded."));
@@ -402,7 +421,7 @@ function mountCompanionPanel(
     card.append(planBox);
     if (resolution === null) {
       planBox.append(el("p", "Checking linked saved plans…"));
-    } else if (resolution.status !== "resolved") {
+    } else if (resolution.status === "invalid") {
       planBox.append(el("p", "Linked saved plans could not be resolved; saving is unavailable."));
     } else {
       const linkable = linkableCandidates();
@@ -539,9 +558,11 @@ function mountCompanionPanel(
   function renderCapture(): void {
     if (!live()) return;
     const draftList = drafts.list(sessionId);
-    const linkKey = resolution === null ? "loading"
-      : resolution.status !== "resolved" ? "invalid"
-        : `${resolution.state}:${linkableCandidates().map((candidate) => `${candidate.planId}:${candidate.availability}:${candidate.plan?.updatedAt ?? ""}`).join(",")}`;
+    let linkKey = "loading";
+    if (resolution?.status === "invalid") linkKey = "invalid";
+    if (resolution?.status === "resolved") {
+      linkKey = `${resolution.state}:${linkableCandidates().map((candidate) => `${candidate.planId}:${candidate.availability}:${candidate.plan?.updatedAt ?? ""}`).join(",")}`;
+    }
     const key = `${linkKey}|${draftList.map((draft) => draft.key).join(",")}`;
     if (key === lastCaptureKey) return;
     lastCaptureKey = key;
@@ -679,6 +700,7 @@ function mountCompanionPanel(
       excerptsResult = savedResult;
       loadFailed = false;
       reconcileSelection();
+      syncDirectPractice();
       if (recovered) status.textContent = "";
       renderPlan();
       renderCapture();
@@ -707,6 +729,7 @@ function mountCompanionPanel(
   void reload();
 
   cleanupSections = () => {
+    disposeDirect?.();
     planScope.dispose();
     planContextScope.dispose();
     captureScope.dispose();
