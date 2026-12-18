@@ -40,6 +40,17 @@ export function openExperimentStore(dataDirectory: string) {
     return null;
   }
 
+  function replaceExperiment(plan: PracticePlan, journal: ExperimentJournal, experiment: Experiment,
+    updatedAt: string): ExperimentResult {
+    const next: ExperimentJournal = {
+      ...journal, schemaVersion: EXPERIMENT_SCHEMA_VERSION, unitTitle: plan.unitTitle,
+      revision: journal.revision + 1, updatedAt,
+      experiments: journal.experiments.map((entry) => entry.id === experiment.id ? experiment : entry),
+    };
+    const failure = persist(plan.id, next, false);
+    return failure ?? { status: "experiment", revision: next.revision, experiment };
+  }
+
   function execute(plan: PracticePlan, request: ExperimentJournalRequest): ExperimentResult {
     const readResult = read(plan.id);
     if (readResult.status !== "record" && readResult.status !== "not_found") return readResult;
@@ -82,14 +93,10 @@ export function openExperimentStore(dataDirectory: string) {
       const attempt: PendingExperimentAttempt = {
         id: randomUUID(), status: "pending", phase: request.phase, method: request.method,
         confidenceBefore: request.confidence, startedAt: updatedAt, planRevision: plan.revision,
+        taskContext: { objective: plan.objective, evidenceRequirements: plan.evidence },
       };
       const experiment: Experiment = { ...found, attempts: [attempt, ...found.attempts] };
-      const next: ExperimentJournal = {
-        ...journal, unitTitle: plan.unitTitle, revision: revision + 1, updatedAt,
-        experiments: journal.experiments.map((entry) => entry.id === found.id ? experiment : entry),
-      };
-      const failure = persist(plan.id, next, false);
-      return failure ?? { status: "experiment", revision: next.revision, experiment };
+      return replaceExperiment(plan, journal, experiment, updatedAt);
     }
 
     const attemptIndex = found.attempts.findIndex(({ id }) => id === request.attemptId);
@@ -101,29 +108,20 @@ export function openExperimentStore(dataDirectory: string) {
       const experiment: Experiment = {
         ...found, attempts: found.attempts.filter(({ id }) => id !== request.attemptId),
       };
-      const next: ExperimentJournal = {
-        ...journal, unitTitle: plan.unitTitle, revision: revision + 1, updatedAt,
-        experiments: journal.experiments.map((entry) => entry.id === found.id ? experiment : entry),
-      };
-      const failure = persist(plan.id, next, false);
-      return failure ?? { status: "experiment", revision: next.revision, experiment };
+      return replaceExperiment(plan, journal, experiment, updatedAt);
     }
 
     const completed: CompletedExperimentAttempt = {
       id: attempt.id, status: "completed", phase: attempt.phase, method: attempt.method,
       confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt, planRevision: attempt.planRevision,
+      taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
       completedAt: updatedAt, performanceEvidence: request.performanceEvidence,
       errorCategories: [...request.errorCategories], feedback: [...request.feedback], reflection: request.reflection,
     };
     const experiment: Experiment = {
       ...found, attempts: found.attempts.map((entry, index) => index === attemptIndex ? completed : entry),
     };
-    const next: ExperimentJournal = {
-      ...journal, unitTitle: plan.unitTitle, revision: revision + 1, updatedAt,
-      experiments: journal.experiments.map((entry) => entry.id === found.id ? experiment : entry),
-    };
-    const failure = persist(plan.id, next, false);
-    return failure ?? { status: "experiment", revision: next.revision, experiment };
+    return replaceExperiment(plan, journal, experiment, updatedAt);
   }
 
   return { read, execute };

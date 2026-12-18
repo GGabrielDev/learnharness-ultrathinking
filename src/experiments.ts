@@ -1,11 +1,15 @@
 /** M7 contracts, validation, comparison and export for method experiments. */
 import {
-  PLAN_METHODS, exactObject, isLearningPathId, isPlanId, isPlanRevision, isTimestamp,
+  PLAN_LIMITS, PLAN_METHODS, exactObject, isLearningPathId, isPlanId, isPlanRevision, isTimestamp,
 } from "./practice.ts";
 import type { PlanFields } from "./practice.ts";
 
 export const EXPERIMENT_OPERATION = "practice.experiments";
-export const EXPERIMENT_SCHEMA_VERSION = 1;
+// Schema 2 adds task-context snapshots to attempts. Schema 1 journals are accepted as legacy input and upgraded on the next explicit write.
+export const EXPERIMENT_SCHEMA_VERSION = 2;
+export const LEGACY_EXPERIMENT_SCHEMA_VERSION = 1;
+export type StoredExperimentSchemaVersion =
+  typeof EXPERIMENT_SCHEMA_VERSION | typeof LEGACY_EXPERIMENT_SCHEMA_VERSION;
 export const CONFIDENCE_STOPS = [0, 30, 50, 70, 90, 100] as const;
 export const EXPERIMENT_PHASES = { before: "Before intervention", after: "After intervention" } as const;
 export const FEEDBACK_PROVENANCE_LABELS = { ai: "AI", human: "Human", environment: "Environment", audience: "Audience" } as const;
@@ -23,7 +27,7 @@ export const EXPERIMENT_COMPARE_SCAN_LIMIT = 24;
 export const EXPERIMENT_COMPARE_UNIT_LIMIT = 32;
 export const EXPERIMENT_COMPARE_CATEGORY_LIMIT = 40;
 export const EXPERIMENT_EXPORT_FORMAT = "ultrathinking.experiment-export";
-export const EXPERIMENT_EXPORT_VERSION = 1;
+export const EXPERIMENT_EXPORT_VERSION = 2;
 export const MAX_EXPERIMENT_EXPORT_BYTES = 1024 * 1024;
 
 export type ConfidenceStop = (typeof CONFIDENCE_STOPS)[number];
@@ -35,6 +39,10 @@ export interface ExperimentFeedback {
   readonly attribution: string;
   readonly text: string;
 }
+export interface ExperimentTaskContext {
+  readonly objective: string;
+  readonly evidenceRequirements: string;
+}
 interface AttemptBase {
   readonly id: string;
   readonly phase: ExperimentPhase;
@@ -42,6 +50,7 @@ interface AttemptBase {
   readonly confidenceBefore: ConfidenceStop;
   readonly startedAt: string;
   readonly planRevision: number;
+  readonly taskContext: ExperimentTaskContext | null;
 }
 export interface PendingExperimentAttempt extends AttemptBase {
   readonly status: "pending";
@@ -340,36 +349,53 @@ export function readExperimentRequest(input: unknown): ExperimentRequest | null 
   }
 }
 
-function readAttempt(raw: unknown): ExperimentAttempt | null {
+function readTaskContext(raw: unknown): { value: ExperimentTaskContext | null } | null {
+  if (raw === null) return { value: null };
+  const row = exactObject(raw, ["objective", "evidenceRequirements"]);
+  if (!row || !clean(row.objective, PLAN_LIMITS.objective)
+    || !clean(row.evidenceRequirements, PLAN_LIMITS.evidence, false)) return null;
+  return { value: { objective: row.objective, evidenceRequirements: row.evidenceRequirements } };
+}
+
+function readAttempt(raw: unknown, schemaVersion: StoredExperimentSchemaVersion): ExperimentAttempt | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw) || !("status" in raw)) return null;
   const baseKeys = ["id", "status", "phase", "method", "confidenceBefore", "startedAt", "planRevision"];
+  const attemptKeys = schemaVersion === EXPERIMENT_SCHEMA_VERSION ? [...baseKeys, "taskContext"] : baseKeys;
+  const parseContext = (row: Record<string, unknown>): ExperimentTaskContext | null | undefined => {
+    if (schemaVersion === LEGACY_EXPERIMENT_SCHEMA_VERSION) return null;
+    const parsed = readTaskContext(row.taskContext);
+    return parsed ? parsed.value : undefined;
+  };
   if (raw.status === "pending") {
-    const row = exactObject(raw, baseKeys);
+    const row = exactObject(raw, attemptKeys);
     const phase = row && findPhase(row.phase);
     const method = row && findMethod(row.method);
     const confidence = row && findConfidence(row.confidenceBefore);
-    return row && isPlanId(row.id) && phase && method && confidence !== null
+    const taskContext = row ? parseContext(row) : undefined;
+    return row && isPlanId(row.id) && phase && method && confidence !== null && taskContext !== undefined
       && isTimestamp(row.startedAt) && isPlanRevision(row.planRevision)
       ? { id: row.id, status: "pending", phase, method, confidenceBefore: confidence,
-        startedAt: row.startedAt, planRevision: row.planRevision } : null;
+        startedAt: row.startedAt, planRevision: row.planRevision, taskContext } : null;
   }
   if (raw.status !== "completed") return null;
-  const row = exactObject(raw, [...baseKeys, "completedAt", "performanceEvidence", "errorCategories", "feedback", "reflection"]);
+  const row = exactObject(raw, [...attemptKeys, "completedAt", "performanceEvidence", "errorCategories", "feedback", "reflection"]);
   const phase = row && findPhase(row.phase);
   const method = row && findMethod(row.method);
   const confidence = row && findConfidence(row.confidenceBefore);
   const categories = row && readErrorCategories(row.errorCategories);
   const feedback = row && readFeedback(row.feedback);
-  if (!row || !isPlanId(row.id) || !phase || !method || confidence === null || !isTimestamp(row.startedAt)
-    || !isPlanRevision(row.planRevision) || !isTimestamp(row.completedAt) || row.completedAt < row.startedAt
-    || !clean(row.performanceEvidence, EXPERIMENT_LIMITS.evidence) || !categories || !feedback
-    || !clean(row.reflection, EXPERIMENT_LIMITS.reflection)) return null;
+  const taskContext = row ? parseContext(row) : undefined;
+  if (!row || !isPlanId(row.id) || !phase || !method || confidence === null || taskContext === undefined
+    || !isTimestamp(row.startedAt) || !isPlanRevision(row.planRevision) || !isTimestamp(row.completedAt)
+    || row.completedAt < row.startedAt || !clean(row.performanceEvidence, EXPERIMENT_LIMITS.evidence)
+    || !categories || !feedback || !clean(row.reflection, EXPERIMENT_LIMITS.reflection)) return null;
   return { id: row.id, status: "completed", phase, method, confidenceBefore: confidence,
-    startedAt: row.startedAt, planRevision: row.planRevision, completedAt: row.completedAt,
+    startedAt: row.startedAt, planRevision: row.planRevision, taskContext, completedAt: row.completedAt,
     performanceEvidence: row.performanceEvidence, errorCategories: categories, feedback, reflection: row.reflection };
 }
 
-function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: string): Experiment | null {
+function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: string,
+  schemaVersion: StoredExperimentSchemaVersion): Experiment | null {
   const row = exactObject(raw, ["id", "question", "createdAt", "attempts"]);
   if (!row || !isPlanId(row.id) || !clean(row.question, EXPERIMENT_LIMITS.question, true, true)
     || !isTimestamp(row.createdAt) || row.createdAt > previousCreatedAt
@@ -378,7 +404,7 @@ function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: stri
   let pending = 0;
   let latestStarted = updatedAt;
   for (const value of row.attempts) {
-    const attempt = readAttempt(value);
+    const attempt = readAttempt(value, schemaVersion);
     if (!attempt || attempt.startedAt > latestStarted || attempt.startedAt < row.createdAt
       || (attempt.status === "pending" && ++pending > 1)
       || (attempt.status === "completed" && attempt.completedAt > updatedAt)) return null;
@@ -390,18 +416,21 @@ function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: stri
 
 export function readExperimentJournal(raw: unknown, planId: string): ExperimentJournal | null {
   const row = exactObject(raw, ["schemaVersion", "planId", "pathId", "nodeId", "unitTitle", "revision", "updatedAt", "experiments"]);
-  if (!row || row.schemaVersion !== EXPERIMENT_SCHEMA_VERSION || !isPlanId(planId) || row.planId !== planId
+  const rawSchemaVersion = row?.schemaVersion;
+  if (!row || (rawSchemaVersion !== EXPERIMENT_SCHEMA_VERSION
+      && rawSchemaVersion !== LEGACY_EXPERIMENT_SCHEMA_VERSION) || !isPlanId(planId) || row.planId !== planId
     || !isLearningPathId(row.pathId) || !isLearningPathId(row.nodeId)
     || typeof row.unitTitle !== "string" || row.unitTitle.trim().length === 0 || row.unitTitle.length > 200
     || !isPlanRevision(row.revision) || !isTimestamp(row.updatedAt)
     || !Array.isArray(row.experiments) || row.experiments.length < 1 || row.experiments.length > MAX_EXPERIMENTS_PER_PLAN) return null;
+  const schemaVersion: StoredExperimentSchemaVersion = rawSchemaVersion;
   const experiments: Experiment[] = [];
   const experimentIds = new Set<string>();
   const attemptIds = new Set<string>();
   let latestCreated = row.updatedAt;
   let attemptCount = 0;
   for (const value of row.experiments) {
-    const experiment = readExperiment(value, latestCreated, row.updatedAt);
+    const experiment = readExperiment(value, latestCreated, row.updatedAt, schemaVersion);
     if (!experiment || experimentIds.has(experiment.id)) return null;
     experimentIds.add(experiment.id);
     attemptCount += experiment.attempts.length;

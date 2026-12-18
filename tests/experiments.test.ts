@@ -7,13 +7,14 @@ import type { TestContext } from "node:test";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
 import {
-  CONFIDENCE_STOPS, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION, MAX_EXPERIMENTS_PER_PLAN,
-  MAX_EXPERIMENT_EXPORT_BYTES, EMPTY_EXPERIMENT_FILTERS, parseErrorCategoryList, readExperimentRequest,
+  CONFIDENCE_STOPS, EXPERIMENT_EXPORT_VERSION, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION,
+  LEGACY_EXPERIMENT_SCHEMA_VERSION, MAX_EXPERIMENTS_PER_PLAN, MAX_EXPERIMENT_EXPORT_BYTES,
+  EMPTY_EXPERIMENT_FILTERS, parseErrorCategoryList, readExperimentRequest,
 } from "../src/experiments.ts";
 import type {
-  CompletedExperimentAttempt, ExperimentFilters, ExperimentResult,
+  CompletedExperimentAttempt, ExperimentFilters, ExperimentResult, PendingExperimentAttempt,
 } from "../src/experiments.ts";
-import { PRACTICE_OPERATION } from "../src/practice.ts";
+import { PLAN_LIMITS, PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanFields, PlanResult, PlanUnit, PracticePlan } from "../src/practice.ts";
 
 const rawFixture = fs.readFileSync(new URL("./fixtures/velora/path-velora-beads.json", import.meta.url), "utf8");
@@ -146,6 +147,7 @@ test("experiments persist pre-feedback confidence before evidence, remain atomic
   assert.equal(pending.method, "retrieval");
   assert.equal(pending.confidenceBefore, 70);
   assert.equal(pending.planRevision, plan.revision);
+  assert.deepEqual(pending.taskContext, { objective: plan.objective, evidenceRequirements: plan.evidence });
   const pendingFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
   assert.equal(pendingFile.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(pendingFile.planId, plan.id);
@@ -155,8 +157,10 @@ test("experiments persist pre-feedback confidence before evidence, remain atomic
   assert.equal(pendingFile.revision, 2);
   assert.equal(pendingFile.experiments[0].attempts[0].status, "pending");
   assert.equal(pendingFile.experiments[0].attempts[0].confidenceBefore, 70);
+  assert.deepEqual(pendingFile.experiments[0].attempts[0].taskContext,
+    { objective: plan.objective, evidenceRequirements: plan.evidence });
   assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8").match(/performanceEvidence|errorCategories|feedback|reflection/g), null,
-    "a pending attempt stores confidence only, before any evidence or feedback");
+    "a pending attempt stores confidence and task context only, before any performance evidence or feedback");
   assert.equal(fs.readFileSync(host.recordPath, "utf8"), rawFixture);
   assert.equal(fs.readFileSync(host.planFile(plan.id), "utf8"), originalPlan);
   assert.equal(expectList(host.call({ kind: "list", planId: plan.id })).experiments[0]?.pending, 1);
@@ -174,6 +178,7 @@ test("experiments persist pre-feedback confidence before evidence, remain atomic
   assert.equal(record.confidenceBefore, 70, "completion preserves confidence captured at start");
   assert.equal(record.startedAt, pending.startedAt);
   assert.equal(record.planRevision, plan.revision);
+  assert.deepEqual(record.taskContext, pending.taskContext);
   assert.ok(record.completedAt >= record.startedAt);
   assert.equal(record.performanceEvidence, "Checked six answers against the answer key; four matched.");
   assert.deepEqual(record.errorCategories, ["Step missed"]);
@@ -244,6 +249,7 @@ test("validates request shapes, confidence stops, counts, feedback provenance an
 
   const goodComplete = completeRequest(plan, 2, experimentId, attemptId);
   const goodBegin = beginRequest(plan, 2, experimentId);
+  const clientTaskContext = { objective: "Client supplied", evidenceRequirements: "Client supplied" };
   const invalid: unknown[] = [
     null, [], {}, { ...goodBegin, unknown: true },
     { ...createRequest(plan, 2, "Q"), planId: "../outside" },
@@ -257,10 +263,12 @@ test("validates request shapes, confidence stops, counts, feedback provenance an
     { ...goodBegin, phase: ["before"] }, { ...goodBegin, method: ["retrieval"] },
     { ...goodBegin, confidence: 40 }, { ...goodBegin, confidence: "50" },
     { ...goodBegin, experimentId: "not-a-uuid" },
+    { ...goodBegin, taskContext: clientTaskContext },
     { ...goodBegin, performanceEvidence: "not allowed before confidence capture" },
     { ...goodBegin, known: true },
     { ...goodComplete, confidenceBefore: 50 }, { ...goodComplete, phase: "after" },
     { ...goodComplete, method: "drill" }, { ...goodComplete, planRevision: 0 },
+    { ...goodComplete, taskContext: clientTaskContext }, { ...goodComplete, taskContext: null },
     { ...goodComplete, revision: -1 }, { ...goodComplete, attemptId: "not-a-uuid" },
     { ...goodComplete, performanceEvidence: "  " }, { ...goodComplete, performanceEvidence: " x" },
     { ...goodComplete, performanceEvidence: "x".repeat(1201) },
@@ -376,6 +384,41 @@ test("rejects corrupt, newer and tampered experiment journals without rewriting 
   fs.writeFileSync(host.experimentFile(plan.id), tamperedText);
   assert.deepEqual(host.call({ kind: "get", planId: plan.id, experimentId }), { status: "corrupt" });
   assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8"), tamperedText);
+
+  const tamperedSnapshots: (() => void)[] = [
+    () => {
+      const record = JSON.parse(original);
+      record.experiments[0].attempts[0].taskContext.objective = "x".repeat(PLAN_LIMITS.objective + 1);
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
+    () => {
+      const record = JSON.parse(original);
+      record.experiments[0].attempts[0].taskContext.evidenceRequirements = "x".repeat(PLAN_LIMITS.evidence + 1);
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
+    () => {
+      const record = JSON.parse(original);
+      record.experiments[0].attempts[0].taskContext.extra = "not allowed";
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
+    () => {
+      const record = JSON.parse(original);
+      delete record.experiments[0].attempts[0].taskContext;
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
+    () => {
+      const record = JSON.parse(original);
+      record.schemaVersion = LEGACY_EXPERIMENT_SCHEMA_VERSION;
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
+  ];
+  for (const makeTampered of tamperedSnapshots) {
+    makeTampered();
+    const beforeRead = fs.readFileSync(host.experimentFile(plan.id), "utf8");
+    assert.deepEqual(host.call({ kind: "get", planId: plan.id, experimentId }), { status: "corrupt" },
+      "invalid or oversize task snapshots are rejected as corrupt");
+    assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8"), beforeRead);
+  }
 
   const mismatched = JSON.parse(original);
   mismatched.pathId = "other-path";
@@ -589,9 +632,11 @@ test("comparison slices completed attempts by unit, method and provenance with t
   assert.ok(exported.bytes <= MAX_EXPERIMENT_EXPORT_BYTES);
   const data = JSON.parse(exported.content);
   assert.equal(data.format, "ultrathinking.experiment-export");
-  assert.equal(data.formatVersion, 1);
+  assert.equal(data.formatVersion, 2);
+  assert.equal(EXPERIMENT_EXPORT_VERSION, 2);
+  assert.equal(EXPERIMENT_SCHEMA_VERSION, 2);
   assert.deepEqual(data.source, {
-    plugin: "learnharness-ultrathinking", recordSchemaVersion: 1,
+    plugin: "learnharness-ultrathinking", recordSchemaVersion: 2,
     planId: plan1.id, pathId: unit.pathId, nodeId: unit.nodeId, unitTitle: plan1.unitTitle,
   });
   assert.deepEqual(data.experiment, saved.experiment);
@@ -665,4 +710,146 @@ test("comparison reports corrupt, newer and stale journals and bounds the plan s
   const bounded = expectComparison(host.call({ kind: "compare", filters: filters() }));
   assert.equal(bounded.truncated, true);
   assert.ok(bounded.comparison.attemptCount <= 1);
+});
+
+test("attempt task snapshots survive plan edits, restart, offline reads and exports", (t) => {
+  const host = setup(t);
+  const planA = host.createPlan(unit, {
+    objective: "Attempt task A: solve six recall items",
+    evidence: "Check all six against answer key A",
+  });
+  const created = expectExperiment(host.call(createRequest(planA, 0, "Does the method help this task?")));
+  const experimentId = created.experiment.id;
+  const begunA = expectExperiment(host.call(beginRequest(planA, 1, experimentId)));
+  const pendingA = begunA.experiment.attempts[0]!;
+  assert.equal(pendingA.status, "pending");
+  assert.deepEqual(pendingA.taskContext, {
+    objective: "Attempt task A: solve six recall items",
+    evidenceRequirements: "Check all six against answer key A",
+  });
+
+  // Plan B replaces the task while attempt A is still pending; its snapshot must stay A.
+  const planBResult = host.planCall({ kind: "update", id: planA.id, revision: planA.revision, fields: {
+    ...fields,
+    objective: "Attempt task B: teach a new example",
+    evidence: "Record what the new learner could do unaided",
+  } });
+  assert.equal(planBResult.status, "plan");
+  if (planBResult.status !== "plan") return;
+  const planB = planBResult.plan;
+  const pendingAfterEdit = expectExperiment(host.call({ kind: "get", planId: planA.id, experimentId }));
+  assert.deepEqual(pendingAfterEdit.experiment.attempts[0]!.taskContext, pendingA.taskContext);
+  const completedA = expectExperiment(host.call(completeRequest(planB, begunA.revision, experimentId, pendingA.id, {
+    performanceEvidence: "Attempt under task A: four of six matched.",
+    errorCategories: ["Step missed"], feedback: [], reflection: "Completed after the plan changed.",
+  })));
+  const completedAAttempt = completedA.experiment.attempts[0] as CompletedExperimentAttempt;
+  assert.equal(completedAAttempt.planRevision, planA.revision);
+  assert.deepEqual(completedAAttempt.taskContext, pendingA.taskContext);
+
+  // A new attempt under plan B captures B, separately from attempt A.
+  const begunB = expectExperiment(host.call(beginRequest(planB, completedA.revision, experimentId, {
+    phase: "after", method: "drill", confidence: 90,
+  })));
+  const pendingB = begunB.experiment.attempts[0]!;
+  assert.equal(pendingB.status, "pending");
+  assert.deepEqual(pendingB.taskContext, {
+    objective: "Attempt task B: teach a new example",
+    evidenceRequirements: "Record what the new learner could do unaided",
+  });
+  const completedB = expectExperiment(host.call(completeRequest(planB, begunB.revision, experimentId, pendingB.id, {
+    performanceEvidence: "Attempt under task B: the new learner succeeded once.",
+    errorCategories: [], feedback: [], reflection: "Task B observation.",
+  })));
+
+  // Editing the plan again after both attempts must not rewrite either snapshot.
+  const planCResult = host.planCall({ kind: "update", id: planA.id, revision: planB.revision, fields: {
+    ...fields, objective: "Attempt task C: unrelated follow-up", evidence: "Unrelated check C",
+  } });
+  assert.equal(planCResult.status, "plan");
+  if (planCResult.status !== "plan") return;
+  const planC = planCResult.plan;
+  assert.equal(planC.revision, 3);
+  const expectedExperiment = completedB.experiment;
+  const expectedContexts = [
+    { objective: "Attempt task B: teach a new example", evidenceRequirements: "Record what the new learner could do unaided" },
+    { objective: "Attempt task A: solve six recall items", evidenceRequirements: "Check all six against answer key A" },
+  ];
+
+  host.restart();
+  assert.deepEqual(host.call({ kind: "get", planId: planA.id, experimentId }), {
+    status: "experiment", revision: completedB.revision, experiment: expectedExperiment,
+  });
+  fs.rmSync(host.providerData, { recursive: true, force: true });
+  const exported = expectExport(host.call({ kind: "export", planId: planA.id, experimentId }));
+  const data = JSON.parse(exported.content);
+  assert.deepEqual(data.experiment, expectedExperiment);
+  assert.deepEqual(data.experiment.attempts.map((attempt: CompletedExperimentAttempt) => attempt.taskContext), expectedContexts);
+  assert.equal(exported.content.includes("Attempt task C"), false);
+  assert.equal(exported.content.includes("Unrelated check C"), false);
+  assert.equal(host.call(beginRequest(planC, completedB.revision, experimentId)).status, "provider_unavailable");
+});
+
+test("legacy v1 journals remain readable, explicit, and unbackfilled until an explicit write upgrades them", (t) => {
+  const host = setup(t);
+  const plan = host.createPlan(unit, {
+    objective: "Legacy task objective before snapshots",
+    evidence: "Legacy evidence requirement",
+  });
+  const created = expectExperiment(host.call(createRequest(plan, 0, "Legacy pending experiment")));
+  const experimentId = created.experiment.id;
+  const begun = expectExperiment(host.call(beginRequest(plan, 1, experimentId)));
+  const legacyAttemptId = begun.experiment.attempts[0]!.id;
+  const legacyFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
+  legacyFile.schemaVersion = LEGACY_EXPERIMENT_SCHEMA_VERSION;
+  delete legacyFile.experiments[0].attempts[0].taskContext;
+  const legacyText = `${JSON.stringify(legacyFile, null, 2)}\n`;
+  fs.writeFileSync(host.experimentFile(plan.id), legacyText);
+
+  // Reading and exporting a legacy journal must not rewrite it or fill in plan context.
+  assert.equal(expectList(host.call({ kind: "list", planId: plan.id })).revision, 2);
+  const readPending = expectExperiment(host.call({ kind: "get", planId: plan.id, experimentId }));
+  assert.equal((readPending.experiment.attempts[0] as PendingExperimentAttempt).taskContext, null);
+  const exported = expectExport(host.call({ kind: "export", planId: plan.id, experimentId }));
+  const exportedData = JSON.parse(exported.content);
+  assert.equal(exportedData.formatVersion, 2);
+  assert.equal(exportedData.source.recordSchemaVersion, 2);
+  assert.equal(exportedData.experiment.attempts[0].taskContext, null);
+  assert.equal(exported.content.includes("Legacy task objective before snapshots"), false);
+  assert.equal(exported.content.includes("Legacy evidence requirement"), false);
+  assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8"), legacyText);
+
+  // Completing the old pending attempt keeps null instead of using the now-current plan.
+  const updatedResult = host.planCall({ kind: "update", id: plan.id, revision: plan.revision, fields: {
+    ...fields, objective: "Current task after plan edit", evidence: "Current evidence requirement",
+  } });
+  assert.equal(updatedResult.status, "plan");
+  if (updatedResult.status !== "plan") return;
+  const updatedPlan = updatedResult.plan;
+  const completedLegacy = expectExperiment(host.call(completeRequest(updatedPlan, begun.revision, experimentId, legacyAttemptId, {
+    performanceEvidence: "Legacy attempt completed.", errorCategories: [], feedback: [], reflection: "Legacy reflection.",
+  })));
+  const legacyCompleted = completedLegacy.experiment.attempts[0] as CompletedExperimentAttempt;
+  assert.equal(legacyCompleted.taskContext, null);
+  const upgradedFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
+  assert.equal(upgradedFile.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
+  assert.equal(upgradedFile.experiments[0].attempts[0].taskContext, null);
+
+  // A newly begun attempt does capture the current plan context.
+  const newBegin = expectExperiment(host.call(beginRequest(updatedPlan, completedLegacy.revision, experimentId, {
+    phase: "after", method: "drill", confidence: 90,
+  })));
+  assert.deepEqual(newBegin.experiment.attempts[0]!.taskContext, {
+    objective: "Current task after plan edit", evidenceRequirements: "Current evidence requirement",
+  });
+  const newFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
+  assert.equal(newFile.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
+  assert.equal(newFile.experiments[0].attempts[0].taskContext.objective, "Current task after plan edit");
+  assert.equal(newFile.experiments[0].attempts[1].taskContext, null);
+
+  host.restart();
+  const afterRestart = expectExperiment(host.call({ kind: "get", planId: plan.id, experimentId }));
+  assert.equal((afterRestart.experiment.attempts[0] as PendingExperimentAttempt).taskContext?.objective,
+    "Current task after plan edit");
+  assert.equal((afterRestart.experiment.attempts[1] as CompletedExperimentAttempt).taskContext, null);
 });

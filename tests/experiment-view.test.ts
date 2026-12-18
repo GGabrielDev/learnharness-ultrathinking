@@ -8,7 +8,7 @@ import {
 } from "../src/experiments.ts";
 import type {
   CompletedExperimentAttempt, Experiment, ExperimentFeedback, ExperimentRecordSource, ExperimentRequest,
-  ExperimentResult,
+  ExperimentResult, ExperimentTaskContext,
 } from "../src/experiments.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
@@ -27,6 +27,7 @@ const plan: PracticePlan = {
 };
 const otherUnit = { pathId: "path-velora-beads", nodeId: "n-bridge" };
 const otherUnitTitle = "Other unit";
+const planTaskContext: ExperimentTaskContext = { objective: plan.objective, evidenceRequirements: plan.evidence };
 const ts = (offset: number) => new Date(Date.parse(baseTime) + offset).toISOString();
 const eid = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const aid = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -34,19 +35,26 @@ const aid = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, "0"
 function completed(
   id: string, phase: "before" | "after", method: "retrieval" | "drill" | "direct_practice" | "other",
   confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100, startedAt: string, completedAt: string,
-  options: { errors?: string[]; feedback?: ExperimentFeedback[]; evidence?: string; reflection?: string } = {},
+  options: {
+    errors?: string[]; feedback?: ExperimentFeedback[]; evidence?: string; reflection?: string;
+    taskContext?: ExperimentTaskContext | null;
+  } = {},
 ): CompletedExperimentAttempt {
   return {
     id, status: "completed", phase, method, confidenceBefore, startedAt, completedAt, planRevision: plan.revision,
+    taskContext: options.taskContext === undefined ? planTaskContext : options.taskContext,
     performanceEvidence: options.evidence ?? "Learner checked a set of problems.", errorCategories: options.errors ?? [],
     feedback: options.feedback ?? [], reflection: options.reflection ?? "Reflection on the attempt.",
   };
 }
 
-function pending(id: string, startedAt: string, confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100): Experiment["attempts"][number] {
+function pending(
+  id: string, startedAt: string, confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100,
+  taskContext: ExperimentTaskContext | null = planTaskContext,
+): Experiment["attempts"][number] {
   return {
     id, status: "pending", phase: "before", method: "retrieval", confidenceBefore, startedAt,
-    planRevision: plan.revision,
+    planRevision: plan.revision, taskContext,
   };
 }
 
@@ -192,6 +200,7 @@ function setupMock(options: MockOptions = {}) {
           attempts: [{
             id: nextId(), status: "pending", phase: request.phase, method: request.method,
             confidenceBefore: request.confidence, startedAt: nextTimestamp(), planRevision: request.planRevision,
+            taskContext: { objective: plan.objective, evidenceRequirements: plan.evidence },
           }, ...experiments[index]!.attempts],
         };
         revision += 1;
@@ -207,8 +216,8 @@ function setupMock(options: MockOptions = {}) {
         const finished: CompletedExperimentAttempt = {
           id: attempt.id, status: "completed", phase: attempt.phase, method: attempt.method,
           confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt,
-          planRevision: attempt.planRevision, completedAt: nextTimestamp(),
-          performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
+          planRevision: attempt.planRevision, taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
+          completedAt: nextTimestamp(), performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
           feedback: request.feedback, reflection: request.reflection,
         };
         experiments[experimentIndex] = {
@@ -237,6 +246,10 @@ function setupMock(options: MockOptions = {}) {
     host, experimentCalls, planCalls, holdNext, failNext,
     state: () => ({ revision, experiments, extraSources }),
     setExtraSources(value: ExperimentRecordSource[]) { extraSources = value; },
+    prependExperiment(experiment: Experiment): void {
+      experiments = [experiment, ...experiments];
+      revision += 1;
+    },
   };
 }
 
@@ -325,6 +338,12 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.equal(begin.confidence, 70);
   assert.match(section.textContent ?? "", /Pre-feedback confidence \(captured before any evidence or feedback\)/);
   assert.equal(observeReadout(section, "Pre-feedback confidence for pending Before intervention attempt").textContent, "70%");
+  assert.match(section.textContent ?? "", /Task context at attempt start/);
+  assert.match(section.textContent ?? "", /Captured from the practice plan when this attempt started/);
+  assert.match(section.textContent ?? "", /Objective at attempt start:/);
+  assert.match(section.textContent ?? "", /Evidence requirements at attempt start:/);
+  assert.match(section.textContent ?? "", /Compare practice methods/);
+  assert.match(section.textContent ?? "", /Try checked problems/);
   const completeButton = requireButton(section, "Save completed attempt");
   assert.equal(completeButton.disabled, true);
   typeInto(host, section, "Performance evidence (learner-reported)", "Checked six answers against the answer key; four matched.");
@@ -370,6 +389,11 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.match(section.textContent ?? "", /Step missed/);
   assert.match(section.textContent ?? "", /Checked six answers against the answer key/);
   assert.equal(observeReadout(section, "Stored pre-feedback confidence for Before intervention attempt").textContent, "70%");
+  assert.match(section.textContent ?? "", /Task context at attempt start/);
+  assert.match(section.textContent ?? "", /Objective at attempt start:/);
+  assert.match(section.textContent ?? "", /Evidence requirements at attempt start:/);
+  assert.match(section.textContent ?? "", /Compare practice methods/);
+  assert.match(section.textContent ?? "", /Try checked problems/);
   assert.ok(host.ui.calls.some(({ method }) => method === "mountConfidencePicker"));
   assert.ok(host.ui.calls.some(({ method }) => method === "mountConfidenceReadout"));
   assert.ok(host.ui.calls.some(({ method }) => method === "mountSegmentedControl"));
@@ -423,9 +447,16 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.ok(exportRequest?.kind === "export");
   const exportArea = field<HTMLTextAreaElement>(section, "Experiment export JSON");
   assert.equal(exportArea.readOnly, true);
-  const exported = JSON.parse(exportArea.value) as { format: string; experiment: Experiment; comparison: { attemptCount: number } };
+  const exported = JSON.parse(exportArea.value) as {
+    format: string; formatVersion: number; source: { recordSchemaVersion: number };
+    experiment: Experiment; comparison: { attemptCount: number };
+  };
   assert.equal(exported.format, "ultrathinking.experiment-export");
+  assert.equal(exported.formatVersion, 2);
+  assert.equal(exported.source.recordSchemaVersion, 2);
   assert.equal(exported.experiment.question, "Does retrieval reduce missed steps?");
+  assert.deepEqual(exported.experiment.attempts.map(({ taskContext }) => taskContext),
+    [planTaskContext, planTaskContext]);
   assert.equal(exported.comparison.attemptCount, 2);
   assert.match(section.textContent ?? "", /File: ultrathinking-experiment-.*\.json/);
 
@@ -559,4 +590,182 @@ test("resync retains an unsaved completion draft, rejected saves keep it, and a 
   assert.equal(container.textContent, "");
   assert.ok(host.ui.calls.every(({ disposed }) => disposed));
   assert.equal(host.resyncSubscriptions(), 0);
+});
+
+test("resync during an in-flight load queues one authoritative reload and coalesces hints", async () => {
+  const mock = setupMock();
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  const release = mock.holdNext("list");
+  requireButton(container, "Load experiments").click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 1);
+  mock.prependExperiment({ id: eid(20), question: "Authoritative after load resync", createdAt: ts(20), attempts: [] });
+  host.resync();
+  host.resync();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 1,
+    "queued invalidation does not start an overlapping load");
+  release();
+  await flush();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 2,
+    "multiple resync hints coalesce into one follow-up authoritative reload");
+  assert.match(container.textContent ?? "", /Authoritative after load resync/);
+  assert.doesNotMatch(container.textContent ?? "", /No experiments saved for this plan yet/);
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "get").length, 1);
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(container.textContent, "");
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("queued resync reload is canceled when the view unmounts during the active request", async () => {
+  const mock = setupMock();
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  const release = mock.holdNext("list");
+  requireButton(container, "Load experiments").click();
+  await tick();
+  mock.prependExperiment({ id: eid(21), question: "Must not reload after teardown", createdAt: ts(20), attempts: [] });
+  host.resync();
+  host.resync();
+  await tick();
+  controller.abort();
+  unmount();
+  await flush();
+  release();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 1,
+    "an aborted active load must not run its queued follow-up");
+  assert.equal(container.textContent, "");
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("resync during a delayed failed save queues a reload, keeps the draft, and allows a retry", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(9), question: "Queued save failure", createdAt: ts(0), attempts: [pending(aid(9), ts(1), 50)],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  typeInto(host, container, "Performance evidence (learner-reported)", "Draft evidence survives a queued resync.");
+  typeInto(host, container, "Learner reflection", "Draft reflection survives a queued resync.");
+  mock.failNext("complete", { status: "provider_unavailable" });
+  const release = mock.holdNext("complete");
+  requireButton(container, "Save completed attempt").click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 1);
+  mock.prependExperiment({ id: eid(22), question: "Authoritative after save resync", createdAt: ts(20), attempts: [] });
+  host.resync();
+  host.resync();
+  await tick();
+  release();
+  await flush();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 1,
+    "the queued refresh never repeats the failed save");
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 2);
+  assert.match(container.textContent ?? "", /Authoritative after save resync/);
+  assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value,
+    "Draft evidence survives a queued resync.");
+  assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").value,
+    "Draft reflection survives a queued resync.");
+  assert.match(container.textContent ?? "", /Finish pending attempt/);
+
+  requireButton(container, "Save completed attempt").click();
+  await flush();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 2);
+  assert.match(container.textContent ?? "", /Attempt history \(1 completed\)/);
+  assert.doesNotMatch(container.textContent ?? "", /Finish pending attempt/);
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("resync during an in-flight successful save queues one reload without repeating the write", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(9), question: "Queued save success", createdAt: ts(0), attempts: [],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const release = mock.holdNext("begin");
+  requireButton(container, "Start attempt (save confidence)").click();
+  await tick();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 1);
+  mock.prependExperiment({ id: eid(23), question: "Authoritative after begin resync", createdAt: ts(20), attempts: [] });
+  host.resync();
+  host.resync();
+  await tick();
+  release();
+  await flush();
+  await flush();
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "begin").length, 1,
+    "the queued refresh never repeats the successful save");
+  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "list").length, 2);
+  assert.match(container.textContent ?? "", /Authoritative after begin resync/);
+  assert.match(container.textContent ?? "", /Finish pending attempt/);
+  assert.equal(observeReadout(container, "Pre-feedback confidence for pending Before intervention attempt").textContent, "50%");
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("legacy attempts without task context are explicit and not backfilled from the current plan", async () => {
+  const legacy = completed(aid(7), "before", "retrieval", 50, ts(1), ts(2), {
+    taskContext: null, evidence: "Legacy evidence.", reflection: "Legacy reflection.",
+  });
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(7), question: "Legacy experiment", createdAt: ts(0), attempts: [legacy],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const historyToggle = buttons(container).find((button) => button.textContent?.startsWith("Before intervention · Retrieval"));
+  assert.ok(historyToggle);
+  historyToggle.click();
+  await flush();
+  assert.match(container.textContent ?? "", /Task context was not recorded for this legacy attempt/);
+  assert.match(container.textContent ?? "", /current practice plan is not substituted/);
+  assert.doesNotMatch(container.textContent ?? "", /Compare practice methods/);
+  assert.doesNotMatch(container.textContent ?? "", /Try checked problems/);
+  assert.match(container.textContent ?? "", /Legacy evidence/);
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
 });

@@ -10,7 +10,8 @@ import {
 } from "./experiments.ts";
 import type {
   CompletedExperimentAttempt, ConfidenceStop, Experiment, ExperimentFailure, ExperimentFeedback, ExperimentFilters,
-  ExperimentMethod, ExperimentPhase, ExperimentRequest, ExperimentResult, FeedbackProvenance, PendingExperimentAttempt,
+  ExperimentMethod, ExperimentPhase, ExperimentRequest, ExperimentResult, ExperimentTaskContext,
+  FeedbackProvenance, PendingExperimentAttempt,
 } from "./experiments.ts";
 import { PLAN_METHODS, PRACTICE_OPERATION, type PlanResult, type PracticePlan } from "./practice.ts";
 
@@ -171,6 +172,7 @@ export function mountExperiments(
   let detailLoading = false;
   let listLoading = false;
   let actionBusy = false;
+  let refreshQueued = false;
   let exportBusy = false;
   let loadGeneration = 0;
   let detailGeneration = 0;
@@ -236,6 +238,27 @@ export function mountExperiments(
   function resetStartState(): void {
     startState = newStartState(plan?.method ?? "other");
     startExperimentId = selectedExperimentId;
+  }
+
+  function renderTaskContext(scope: HostUiScope, parent: HTMLElement, taskContext: ExperimentTaskContext | null): void {
+    parent.append(el("h6", "Task context at attempt start"));
+    if (!taskContext) {
+      parent.append(el("p", "Task context was not recorded for this legacy attempt. The current practice plan is not substituted."));
+      return;
+    }
+    parent.append(el("p", "Captured from the practice plan when this attempt started; later plan edits do not change this snapshot."));
+    parent.append(el("p", "Objective at attempt start:"));
+    const objectiveHost = el("div");
+    parent.append(objectiveHost);
+    scope.markdown(objectiveHost, { text: taskContext.objective });
+    parent.append(el("p", "Evidence requirements at attempt start:"));
+    if (!taskContext.evidenceRequirements) {
+      parent.append(el("p", "No evidence requirements were recorded in the plan when this attempt started."));
+    } else {
+      const evidenceHost = el("div");
+      parent.append(evidenceHost);
+      scope.markdown(evidenceHost, { text: taskContext.evidenceRequirements });
+    }
   }
 
   function renderCreate(): void {
@@ -412,8 +435,24 @@ export function mountExperiments(
     }
   }
 
+  function drainQueuedRefresh(): void {
+    if (!live() || !opened || !refreshQueued || listLoading || actionBusy) return;
+    refreshQueued = false;
+    void refreshAll();
+  }
+
+  function finishAction(): void {
+    actionBusy = false;
+    if (!live()) return;
+    updateLoadButton();
+    refreshAllControls();
+    drainQueuedRefresh();
+  }
+
   async function refreshAll(): Promise<void> {
-    if (!live() || !opened || listLoading || actionBusy) return;
+    if (!live() || !opened) return;
+    if (listLoading || actionBusy) { refreshQueued = true; return; }
+    refreshQueued = false;
     const current = ++loadGeneration;
     listLoading = true;
     detailLoading = true;
@@ -487,7 +526,8 @@ export function mountExperiments(
         refreshAllControls();
       }
     }
-    void loadComparison();
+    if (live() && current === loadGeneration && !refreshQueued) void loadComparison();
+    drainQueuedRefresh();
   }
 
   async function createExperiment(): Promise<void> {
@@ -519,8 +559,7 @@ export function mountExperiments(
     } catch {
       if (live()) status.textContent = experimentStatusText.unavailable;
     } finally {
-      actionBusy = false;
-      if (live()) { updateLoadButton(); refreshAllControls(); }
+      finishAction();
     }
   }
 
@@ -542,7 +581,7 @@ export function mountExperiments(
       if (result.status === "experiment" && result.experiment.id === experimentId) {
         applyExperimentResult(result);
         resetStartState();
-        status.textContent = "Pending attempt started. Pre-feedback confidence is saved before any evidence or feedback.";
+        status.textContent = "Pending attempt started. Pre-feedback confidence and the task-context snapshot are saved before any evidence or feedback.";
         renderList();
         renderDetail();
         renderExport();
@@ -553,8 +592,7 @@ export function mountExperiments(
     } catch {
       if (live()) status.textContent = experimentStatusText.unavailable;
     } finally {
-      actionBusy = false;
-      if (live()) { updateLoadButton(); refreshAllControls(); }
+      finishAction();
     }
   }
 
@@ -593,8 +631,7 @@ export function mountExperiments(
     } catch {
       if (live()) status.textContent = experimentStatusText.unavailable;
     } finally {
-      actionBusy = false;
-      if (live()) { updateLoadButton(); refreshAllControls(); }
+      finishAction();
     }
   }
 
@@ -627,8 +664,7 @@ export function mountExperiments(
     } catch {
       if (live()) status.textContent = experimentStatusText.unavailable;
     } finally {
-      actionBusy = false;
-      if (live()) { updateLoadButton(); refreshAllControls(); }
+      finishAction();
     }
   }
 
@@ -681,7 +717,7 @@ export function mountExperiments(
     detailBody.append(host);
     host.append(
       el("h5", "Start an attempt"),
-      el("p", "Choose the phase and method, then capture your confidence before checking any feedback. Starting saves a pending attempt with confidence only; evidence, error categories, feedback and reflection are added on completion."),
+      el("p", "Choose the phase and method, then capture your confidence before checking any feedback. Starting saves a pending attempt with confidence and a snapshot of the plan's objective and evidence requirements; performance evidence, error categories, feedback and reflection are added on completion."),
     );
     let phaseHandle: SelectHandle | null = null;
     let methodHandle: SelectHandle | null = null;
@@ -814,6 +850,7 @@ export function mountExperiments(
       value: pending.confidenceBefore,
     });
     host.append(el("p", "Confidence is already saved for this pending attempt and cannot be changed here. Now record what you actually did, what you observed, and your interpretation. Performance evidence is learner-reported and not verified by Ultrathinking."));
+    renderTaskContext(scope, host, pending.taskContext);
     host.append(el("p", `Performance evidence — what did you actually do and observe? (${EXPERIMENT_LIMITS.evidence} characters max)`));
     completionTextArea(scope, host, "Performance evidence (learner-reported)", () => form.evidence, EXPERIMENT_LIMITS.evidence,
       (next) => { form.evidence = next; });
@@ -887,8 +924,9 @@ export function mountExperiments(
         body.append(
           el("p", `Attempt ${attempt.id} · plan revision ${attempt.planRevision}`),
           el("p", `Started ${attempt.startedAt.slice(0, 19).replace("T", " ")} UTC · Completed ${attempt.completedAt.slice(0, 19).replace("T", " ")} UTC`),
-          el("p", "Pre-feedback confidence (captured at start, before any evidence or feedback):"),
         );
+        renderTaskContext(scope, body, attempt.taskContext);
+        body.append(el("p", "Pre-feedback confidence (captured at start, before any evidence or feedback):"));
         const readoutHost = el("div");
         body.append(readoutHost);
         scope.confidenceReadout(readoutHost, {
@@ -1257,6 +1295,7 @@ export function mountExperiments(
     ++loadGeneration;
     ++detailGeneration;
     ++compareGeneration;
+    refreshQueued = false;
     completionDrafts.clear();
     createScope.dispose();
     listScope.dispose();

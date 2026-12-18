@@ -45,14 +45,19 @@ and the checked-in synthetic Velora fixture. It asserts:
   The UI tests use SDK doubles for controlled widgets, disclosure gating,
   resync, draft restoration and disposal.
 - M7 experiments reject blank questions, create a versioned per-plan journal,
-  save a pending attempt containing pre-feedback confidence only, reject a
+  save a pending attempt containing pre-feedback confidence and an objective
+  and evidence-requirements snapshot from the authoritative plan, reject a
   second pending attempt, complete it with separate performance evidence, error
   categories, feedback provenance and reflection, then verify before/after
-  comparison counts, bounded filters, deterministic export, restart persistence,
-  offline reads/export, an unchanged Learning Path, and offline write refusal.
-  Saved-plan UI, host-controlled confidence/segmented widgets, metric popover,
-  draft retention across resync, stale-response prevention and disposal are
-  covered by SDK-double tests, not a live host or browser.
+  comparison counts, bounded filters, deterministic export preserving the task
+  snapshots, restart persistence, offline reads/export, an unchanged Learning
+  Path, and offline write refusal. Saved-plan UI, host-controlled
+  confidence/segmented widgets, metric popover, draft retention across resync,
+  queued authoritative reloads after resync during active loads or saves,
+  stale-response prevention and disposal are covered by SDK-double tests, not a
+  live host or browser. Plan-edit snapshot preservation, schema-v1 legacy
+  handling, and corrupted or oversize snapshot rejection are covered by unit
+  tests.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass

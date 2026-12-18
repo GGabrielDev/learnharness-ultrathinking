@@ -10,7 +10,7 @@ import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
 import { DIRECT_OPERATION, newTask } from "../../src/direct-practice.ts";
 import {
-  EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION,
+  EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_EXPORT_VERSION, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION,
 } from "../../src/experiments.ts";
 import { EXCERPT_OPERATION, EXCERPT_PROVENANCE } from "../../src/excerpts.ts";
 import { PRACTICE_OPERATION } from "../../src/practice.ts";
@@ -175,11 +175,14 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(experimentBegin.status, "experiment");
   const experimentAttemptId = experimentBegin.experiment.attempts[0].id;
   assert.equal(experimentBegin.experiment.attempts[0].confidenceBefore, 70);
+  const experimentTaskContext = { objective: updated.plan.objective, evidenceRequirements: updated.plan.evidence };
+  assert.deepEqual(experimentBegin.experiment.attempts[0].taskContext, experimentTaskContext);
   const experimentFile = path.join(pluginData, "experiments", `${planId}.json`);
   const experimentPendingBytes = fs.readFileSync(experimentFile, "utf8");
   assert.equal(JSON.parse(experimentPendingBytes).schemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(JSON.parse(experimentPendingBytes).pathId, pathId);
   assert.equal(JSON.parse(experimentPendingBytes).nodeId, node.id);
+  assert.deepEqual(JSON.parse(experimentPendingBytes).experiments[0].attempts[0].taskContext, experimentTaskContext);
   assert.doesNotMatch(experimentPendingBytes, /performanceEvidence|errorCategories|reflection/);
   assert.deepEqual(experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 2,
     experimentId, phase: "after", method: "drill", confidence: 90 }), { status: "conflict" });
@@ -194,6 +197,7 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
     errorCategories: ["Step missed"], feedback: experimentFeedback, reflection: "The same step was missed." });
   assert.equal(experimentCompleted.status, "experiment");
   assert.equal(experimentCompleted.experiment.attempts[0].confidenceBefore, 70);
+  assert.deepEqual(experimentCompleted.experiment.attempts[0].taskContext, experimentTaskContext);
   assert.deepEqual(experimentCompleted.experiment.attempts[0].feedback.map(({ provenance }) => provenance),
     ["human", "environment", "audience", "ai"]);
   const experimentBeginAfter = experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 3,
@@ -206,6 +210,8 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(completedAfter.status, "experiment");
   assert.deepEqual(completedAfter.experiment.attempts.map(({ status, phase }) => [status, phase]),
     [["completed", "after"], ["completed", "before"]]);
+  assert.deepEqual(completedAfter.experiment.attempts.map(({ taskContext }) => taskContext),
+    [experimentTaskContext, experimentTaskContext]);
   const experimentBytes = fs.readFileSync(experimentFile, "utf8");
   assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
   assert.equal(fs.readFileSync(path.join(pluginData, "plans", `${planId}.json`), "utf8"), planFileBeforeExperiments);
@@ -226,7 +232,11 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(experimentExport.bytes, Buffer.byteLength(experimentExport.content, "utf8"));
   const exportedExperiment = JSON.parse(experimentExport.content);
   assert.equal(exportedExperiment.format, "ultrathinking.experiment-export");
+  assert.equal(exportedExperiment.formatVersion, EXPERIMENT_EXPORT_VERSION);
+  assert.equal(exportedExperiment.source.recordSchemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(exportedExperiment.experiment.attempts.length, 2);
+  assert.deepEqual(exportedExperiment.experiment.attempts.map(({ taskContext }) => taskContext),
+    [experimentTaskContext, experimentTaskContext]);
   assert.equal(exportedExperiment.comparison.attemptCount, 2);
   dispose(); dispose = activate(context);
   const replayedExperiment = experimentCall({ kind: "get", planId, experimentId });

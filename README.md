@@ -305,10 +305,13 @@ Choose a phase (**Before intervention** or **After intervention**) and a
 practice method (Retrieval, Drill, Direct practice or Other), and choose a
 confidence rating with the six-stop control (0, 30, 50, 70, 90, 100). Confidence
 is captured when you click **Start attempt**. Starting writes a **pending**
-attempt containing only the phase, method, confidence, plan revision and start
-time. No evidence, error category, feedback or reflection is accepted or stored
-at that point, and completion cannot change the confidence. This keeps
-pre-feedback confidence separate from later evidence.
+attempt containing the phase, method, confidence, plan revision, start time,
+and a snapshot of the plan's objective and evidence requirements, taken from
+the authoritative saved plan. Later plan edits do not rewrite that snapshot.
+No performance evidence, error categories, feedback or reflection is accepted
+or stored at that point, and completion cannot change the confidence or task
+snapshot. This keeps pre-feedback confidence and the task context separate
+from later evidence.
 
 After trying the task, finish the pending attempt with:
 
@@ -325,12 +328,13 @@ performance evidence; and
 method seems to have helped.
 
 **Discard unfinished attempt** removes a pending attempt when you do not want to
-complete it. Reopening a saved attempt shows its confidence readout, learner
-performance evidence, error categories, feedback badges and reflection in
-host-controlled disclosures. The confidence readout is presentation only and
-never a mastery or grading verdict. No code-highlighting widget is called
-because this workflow has no dedicated code field and uses the host Markdown
-widget for prose.
+complete it. Reopening a pending or saved attempt shows the task-context
+snapshot captured when it started. A saved attempt also shows its confidence
+readout, learner performance evidence, error categories, feedback badges and
+reflection in host-controlled disclosures. The confidence readout is
+presentation only and never a mastery or grading verdict. No code-highlighting
+widget is called because this workflow has no dedicated code field and uses the
+host Markdown widget for prose.
 
 **Compare experiments** shows simple counts of completed attempts across saved
 plans: attempt and phase counts, error categories before/after, confidence
@@ -344,9 +348,10 @@ reports truncation and corrupt, newer, unavailable or stale journals without
 rewriting them. A bounded error-category table is capped at 40 categories.
 
 **Export this experiment (JSON)** prepares a read-only, deterministic snapshot
-of the selected experiment record and its comparison counts. It shows the
-filename and byte size and offers download or copy when the host window supports
-it; the read-only text box remains available otherwise. Existing records remain
+(format version 2) of the selected experiment record, including each attempt's
+task-context snapshot, plus its comparison counts. It shows the filename and
+byte size and offers download or copy when the host window supports it; the
+read-only text box remains available otherwise. Existing records remain
 readable and exportable when Learning Path or its store is missing, deleted or
 unavailable. Creating experiments, starting/completing/discarding attempts and
 other new writes first re-read the saved plan revision and the referenced path
@@ -355,16 +360,23 @@ an unreadable provider rejects it as unavailable; nothing is written. Plan and
 journal revisions reject concurrent changes as conflicts.
 
 Records live atomically and versioned in `data/experiments/<planId>.json`
-(schema v1, 1 MiB maximum): up to 8 experiments per plan, 20 attempts per
+(schema v2, 1 MiB maximum): up to 8 experiments per plan, 20 attempts per
 experiment and 40 attempts per plan. Each experiment and attempt has a stable
-ID, timestamps, the plan revision context and the unit snapshot. Invalid and
-newer journals are left unchanged. M7 never writes Learning Path, native
-sessions, chats or progression and never calls a model or schedules background
-work. M6 direct-practice journals and M5 artifact feedback remain separate,
-unchanged records; nothing is imported automatically or reinterpreted as
-experiment evidence. Unsaved completion fields stay in window memory while the
-plan view is mounted and are restored across resync; leaving the plan view or
-restarting the app clears unsaved input.
+ID, timestamps, the plan revision context, the unit snapshot and, for schema-v2
+attempts, the task-context snapshot. Invalid and newer journals are left
+unchanged. Schema-v1 journals written by the earlier M7 implementation remain
+readable and exportable without rewriting; their attempts are shown as not
+having recorded task context and exported with `taskContext: null`, never
+filled in from the current plan. The next explicit write upgrades a legacy
+journal to schema v2 while preserving those `null` snapshots. M7 never writes
+Learning Path, native sessions, chats or progression and never calls a model or
+schedules background work. M6 direct-practice journals and M5 artifact feedback
+remain separate, unchanged records; nothing is imported automatically or
+reinterpreted as experiment evidence. Unsaved completion fields stay in window
+memory while the plan view is mounted and are restored across resync. A resync
+received while a load or save is still in flight is queued and triggers one
+authoritative reload after that work settles, whether it succeeds or fails.
+Leaving the plan view or restarting the app clears unsaved input.
 
 All confidence, segmented-control, select, badge, disclosure, popover, input,
 textarea and Markdown controls in this workflow are scoped to the per-mount
