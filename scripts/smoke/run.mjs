@@ -8,7 +8,9 @@ import { ATTEMPT_OPERATION } from "../../src/attempt.ts";
 import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
+import { EXCERPT_OPERATION, EXCERPT_PROVENANCE } from "../../src/excerpts.ts";
 import { PRACTICE_OPERATION } from "../../src/practice.ts";
+import { SESSION_PLAN_OPERATION } from "../../src/session-companion.ts";
 import { SESSION_OPERATION } from "../../src/sessions.ts";
 
 const argv = process.argv.slice(2);
@@ -73,8 +75,38 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(found.candidates[0]?.availability, "available");
   assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "open", chatId: "smoke-chat" });
   assert.deepEqual(call(SESSION_OPERATION, { ...sessionOpen, kind: "remember" }), { status: "saved" });
+  const resolved = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
+  assert.equal(resolved.status, "resolved");
+  assert.equal(resolved.state, "linked");
+  assert.equal(resolved.candidates.length, 1);
+  assert.equal(resolved.candidates[0].availability, "verified");
+  assert.equal(resolved.candidates[0].linkSource, "both");
+  assert.equal(resolved.candidates[0].plan.objective, fields.objective);
+  assert.deepEqual(resolved.candidates[0].sourceAnchor, node.sourceAnchor);
+  const excerptDraft = { kind: "create", planId, sessionId: "smoke-chat", sessionKind: "teaching",
+    source: { kind: "message", messageId: "smoke-message-1" },
+    selector: { start: 0, end: 23, prefix: "Before ", suffix: " after" },
+    text: "Selected tutor excerpt", intent: "session_observation", label: "Synthetic excerpt", note: "Try this later" };
+  assert.deepEqual(call(EXCERPT_OPERATION, { ...excerptDraft, provenance: "human" }), { status: "invalid" });
+  const excerpt = call(EXCERPT_OPERATION, excerptDraft);
+  assert.equal(excerpt.status, "excerpt");
+  assert.equal(excerpt.excerpt.provenance, EXCERPT_PROVENANCE);
+  assert.equal(excerpt.excerpt.planId, planId);
+  assert.equal(excerpt.excerpt.intent, "session_observation");
+  assert.ok(fs.existsSync(path.join(pluginData, "excerpts", "smoke-chat", `${excerpt.excerpt.id}.json`)));
+  const excerptList = call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" });
+  assert.equal(excerptList.status, "list");
+  assert.equal(excerptList.total, 1);
   nativeSessions = [];
   assert.deepEqual(call(SESSION_OPERATION, sessionOpen), { status: "missing" });
+  const missingSession = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
+  assert.equal(missingSession.status, "resolved");
+  assert.equal(missingSession.state, "missing");
+  assert.equal(missingSession.candidates[0].availability, "session_missing");
+  assert.deepEqual(call(EXCERPT_OPERATION, { ...excerptDraft,
+    source: { kind: "message", messageId: "smoke-message-missing" }, text: "Missing session excerpt", intent: "retrieval_seed",
+    selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" }), { status: "session_missing" });
+  assert.equal(call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" }).total, 1);
   const pending = call(ATTEMPT_OPERATION, { kind: "generate", planId, revision: updated.plan.revision, format: "free_recall", count: 2 });
   assert.equal(pending.status, "attempt");
   assert.equal(pending.attempt.state, "pending");
@@ -97,6 +129,22 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
   assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), updated);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
+  nativeSessions = [{ id: "smoke-chat", kind: "teach" }];
+  const offlineCompanion = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
+  assert.equal(offlineCompanion.status, "resolved");
+  assert.equal(offlineCompanion.state, "provider_unavailable");
+  assert.equal(offlineCompanion.candidates[0].availability, "unverified");
+  assert.equal(offlineCompanion.candidates[0].sourceAnchor, null);
+  assert.deepEqual(call(EXCERPT_OPERATION, { ...excerptDraft,
+    source: { kind: "message", messageId: "smoke-message-2" }, text: "Offline tutor excerpt", intent: "retrieval_seed",
+    selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" }), { status: "provider_unavailable" });
+  assert.equal(call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" }).total, 1);
+  const offlineExcerpt = call(EXCERPT_OPERATION, { ...excerptDraft, planId: null,
+    source: { kind: "message", messageId: "smoke-message-2" }, text: "Offline tutor excerpt", intent: "retrieval_seed",
+    selector: { start: 4, end: 24, prefix: "", suffix: " end" }, label: "", note: "" });
+  assert.equal(offlineExcerpt.status, "excerpt");
+  assert.equal(offlineExcerpt.excerpt.planId, null);
+  assert.equal(offlineExcerpt.excerpt.intent, "retrieval_seed");
   const offlineSessions = call(SESSION_OPERATION, sessionList);
   assert.equal(offlineSessions.status, "list");
   assert.equal(offlineSessions.discovery, "provider_unavailable");
@@ -136,10 +184,22 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.deepEqual(call(ATTEMPT_OPERATION, { kind: "get", ...attemptKey }), completed);
   assert.deepEqual(await call(ARTIFACT_OPERATION, { kind: "get", ...artifactKey }), reviewed);
   assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), offlineUpdated);
+  const excerptFolder = path.join(pluginData, "excerpts", "smoke-chat");
+  const listedExcerpts = call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" });
+  assert.equal(listedExcerpts.status, "list");
+  assert.equal(listedExcerpts.total, 2);
+  const firstExcerptFile = path.join(excerptFolder, `${excerpt.excerpt.id}.json`);
+  fs.writeFileSync(firstExcerptFile, "{");
+  fs.writeFileSync(path.join(excerptFolder, `${offlineExcerpt.excerpt.id}.json`), JSON.stringify({ schemaVersion: 2 }));
+  const corruptExcerpts = call(EXCERPT_OPERATION, { kind: "list", sessionId: "smoke-chat" });
+  assert.equal(corruptExcerpts.status, "list");
+  assert.ok(corruptExcerpts.entries.some((entry) => entry.status === "corrupt" && entry.id === excerpt.excerpt.id));
+  assert.ok(corruptExcerpts.entries.some((entry) => entry.status === "incompatible" && entry.id === offlineExcerpt.excerpt.id));
+  assert.equal(fs.readFileSync(firstExcerptFile, "utf8"), "{");
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart", "m5.5-session-plan-resolution-explicit-tutor-excerpts-offline-restart-corrupt-newer"] }, null, 2));
 } finally {
   try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }

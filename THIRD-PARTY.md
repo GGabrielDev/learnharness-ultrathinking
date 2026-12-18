@@ -5,14 +5,16 @@
   The synthetic `tests/fixtures/velora/path-velora-beads.json` is the upstream
   `fixtures/velora/path/path-velora-beads.json`. The code and fixture are used
   under AGPL-3.0-only; see `vendor/learning-path/LICENSE`.
-- **LearnHarness** ([v0.7.0 / `0292b85bcce080cc685f85d174a8cb2cc553a0ad`][lh]):
-  the type-only SDK in `vendor/learnharness-sdk/` was generated using the
-  upstream `scripts/build-plugin-types.mjs` at that commit, with the upstream
-  lockfile. It is not bundled at runtime. See `vendor/learnharness-sdk/LICENSE`
+- **LearnHarness** ([v0.9.0 plugin-authoring bundle][lh]):
+  the type-only SDK in `vendor/learnharness-sdk/` is copied from the 0.9.0
+  authoring bundle's `types/` declaration package (`bundle.json`: app version
+  0.9.0, plugin API version 1, SDK package version 1.0.0). One trailing space
+  in a declaration comment was trimmed so the vendored tree passes whitespace
+  checks. It is not bundled at runtime. See `vendor/learnharness-sdk/LICENSE`
   (AGPL-3.0-only).
 
 Corresponding source for the plugin and its vendored sources:
 <https://github.com/GGabrielDev/learnharness-ultrathinking>.
 
 [lp]: https://github.com/kerr-mwv/learning-path-plugin/tree/v1.0.0
-[lh]: https://github.com/amosblomqvist/learnharness/tree/0292b85bcce080cc685f85d174a8cb2cc553a0ad
+[lh]: https://github.com/amosblomqvist/learnharness

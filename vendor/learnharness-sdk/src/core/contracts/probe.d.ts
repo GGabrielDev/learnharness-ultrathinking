@@ -56,4 +56,4 @@ export interface ProbeDoneResult {
  *  future context. The agent sees this fixed line instead; `details`
  *  carries only {ok:true} for the record/UI. Same doctrine as
  *  CONCLUDE_ACK_TEXT. */
-export declare const PROBE_DONE_ACK_TEXT = "Assessment recorded \u2014 it is shown to the learner now and the teacher plans from it. Say your closing sentence and end your turn; the teaching phase takes over from here.";
+export declare const PROBE_DONE_ACK_TEXT = "Assessment recorded \u2014 it is shown to the learner now and the teacher plans from it. The turn ends here; the teaching phase takes over from here.";

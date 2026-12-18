@@ -30,6 +30,28 @@ export function openPracticeStore(dataDirectory: string) {
   }
 
   return {
+    /** Bounded directory scan for callers that must not read every plan. */
+    scanIds(limit: number): { ids: string[]; truncated: boolean } {
+      if (!Number.isSafeInteger(limit) || limit < 1 || !exists()) return { ids: [], truncated: false };
+      const directory = fs.opendirSync(plans);
+      const ids: string[] = [];
+      let examined = 0;
+      let truncated = false;
+      try {
+        for (let entry = directory.readSync(); entry; entry = directory.readSync()) {
+          examined += 1;
+          if (examined > limit * 4 + 32) { truncated = true; break; }
+          const id = entry.name.endsWith(".json") ? entry.name.slice(0, -5) : "";
+          if (!isPlanId(id)) continue;
+          if (ids.length >= limit) { truncated = true; break; }
+          ids.push(id);
+        }
+      } finally {
+        directory.closeSync();
+      }
+      ids.sort();
+      return { ids, truncated };
+    },
     list(offset: number): PlanResult {
       if (!exists()) return { status: "list", entries: [], total: 0 };
       const ids = fs.readdirSync(plans).filter((name) => name.endsWith(".json"))

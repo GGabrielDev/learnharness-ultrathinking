@@ -3,9 +3,10 @@
   "id": "learnharness-ultrathinking",
   "name": "Ultrathinking",
   "version": "0.1.0",
-  "minAppVersion": "0.7.0",
-  "description": "A companion for deliberate practice with Learning Path. Browse saved paths and unit context read-only.",
+  "minAppVersion": "0.9.0",
+  "description": "A companion for deliberate practice with Learning Path: browse paths, keep practice plans, run drills, review artifacts, and use an in-session companion.",
   "main": "main.js",
   "backend": "backend.cjs",
-  "styles": "styles.css"
+  "styles": "styles.css",
+  "icon": "brain"
 }

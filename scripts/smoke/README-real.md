@@ -29,6 +29,11 @@ paths. It health-checks `/api/chats`, verifies the requested plugin is active vi
 an optional caller-side dependency; if it is unavailable, the command exits `2`
 and writes a blocked evidence record instead of claiming success.
 
+This adapter covers the M0–M4 sidebar/plan/session flow only. It does not yet
+assert the 0.9.0 in-session side panel, selection action, or plan handoff, and
+it has not been run against a live 0.9.0 host for this change. Do not describe
+a passing unit or fixture run as a live-host verification of M5.5.
+
 Offline testing is adapter-specific. Do not pass `--require-offline` unless the
 disposable host has a safe toggle command or equivalent fixture adapter. A future
 adapter may pass `--reset-command` for an explicit reset operation; it is never
