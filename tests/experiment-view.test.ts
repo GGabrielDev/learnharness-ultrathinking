@@ -1,0 +1,562 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createFrontendDouble } from "./frontend-double.ts";
+import { mountExperiments } from "../src/experiment-view.ts";
+import {
+  EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_OPERATION, buildExperimentExport, compareExperimentSources,
+  readExperimentRequest, summarizeExperiment,
+} from "../src/experiments.ts";
+import type {
+  CompletedExperimentAttempt, Experiment, ExperimentFeedback, ExperimentRecordSource, ExperimentRequest,
+  ExperimentResult,
+} from "../src/experiments.ts";
+import { PRACTICE_OPERATION } from "../src/practice.ts";
+import type { PlanRequest, PracticePlan } from "../src/practice.ts";
+import { mountPracticePlans } from "../src/practice-view.ts";
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+async function flush(): Promise<void> { for (let index = 0; index < 5; index += 1) await tick(); }
+
+const baseTime = "2026-01-15T10:00:00.000Z";
+const plan: PracticePlan = {
+  schemaVersion: 1, id: "f0c5196b-d169-4969-a57f-e283fb62f213", revision: 1,
+  pathId: "path-velora-beads", nodeId: "n-velora-holistic", unitTitle: "Velora unit",
+  objective: "Compare practice methods", method: "retrieval", attemptStatus: "in_progress",
+  evidence: "Try checked problems", feedbackSource: "none", reflection: "",
+  createdAt: baseTime, updatedAt: baseTime,
+};
+const otherUnit = { pathId: "path-velora-beads", nodeId: "n-bridge" };
+const otherUnitTitle = "Other unit";
+const ts = (offset: number) => new Date(Date.parse(baseTime) + offset).toISOString();
+const eid = (n: number) => `b0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+const aid = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+function completed(
+  id: string, phase: "before" | "after", method: "retrieval" | "drill" | "direct_practice" | "other",
+  confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100, startedAt: string, completedAt: string,
+  options: { errors?: string[]; feedback?: ExperimentFeedback[]; evidence?: string; reflection?: string } = {},
+): CompletedExperimentAttempt {
+  return {
+    id, status: "completed", phase, method, confidenceBefore, startedAt, completedAt, planRevision: plan.revision,
+    performanceEvidence: options.evidence ?? "Learner checked a set of problems.", errorCategories: options.errors ?? [],
+    feedback: options.feedback ?? [], reflection: options.reflection ?? "Reflection on the attempt.",
+  };
+}
+
+function pending(id: string, startedAt: string, confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100): Experiment["attempts"][number] {
+  return {
+    id, status: "pending", phase: "before", method: "retrieval", confidenceBefore, startedAt,
+    planRevision: plan.revision,
+  };
+}
+
+function seededSources(): { experiments: Experiment[]; revision: number; extraSources: ExperimentRecordSource[]; otherExperiment: Experiment } {
+  const currentExperiment: Experiment = {
+    id: eid(1), question: "Does retrieval reduce missed steps?", createdAt: ts(0),
+    attempts: [
+      completed(aid(2), "after", "drill", 90, ts(3), ts(4), {
+        errors: ["step missed", "Sign error"],
+        feedback: [
+          { provenance: "ai", attribution: "AI note", text: "Try a simpler layout." },
+          { provenance: "environment", attribution: "Answer key", text: "One mismatch." },
+        ],
+        evidence: "Follow-up checked set.", reflection: "After reflection.",
+      }),
+      completed(aid(1), "before", "retrieval", 50, ts(1), ts(2), {
+        errors: ["Step missed"],
+        feedback: [{ provenance: "human", attribution: "Peer", text: "Check the second line." }],
+        evidence: "Baseline checked set.", reflection: "Baseline reflection.",
+      }),
+    ],
+  };
+  const otherExperiment: Experiment = {
+    id: eid(2), question: "Does direct practice help?", createdAt: ts(10),
+    attempts: [
+      completed(aid(4), "after", "other", 70, ts(13), ts(14), {
+        evidence: "Other unit follow-up.", reflection: "Other after.",
+      }),
+      completed(aid(3), "before", "retrieval", 30, ts(11), ts(12), {
+        errors: ["Step missed"],
+        feedback: [{ provenance: "audience", attribution: "New learner", text: "Needed an example." }],
+        evidence: "Other unit baseline.", reflection: "Other before.",
+      }),
+    ],
+  };
+  return {
+    experiments: [currentExperiment], revision: 1,
+    extraSources: [{
+      planId: "d0c5196b-d169-4969-a57f-e283fb62f214", pathId: otherUnit.pathId, nodeId: otherUnit.nodeId,
+      unitTitle: otherUnitTitle, experiment: otherExperiment,
+    }],
+    otherExperiment,
+  };
+}
+
+type MockOptions = { seed?: ReturnType<typeof seededSources> | null };
+
+function setupMock(options: MockOptions = {}) {
+  const host = createFrontendDouble();
+  const seed = options.seed ?? null;
+  let experiments: Experiment[] = seed ? structuredClone(seed.experiments) : [];
+  let extraSources: ExperimentRecordSource[] = seed ? structuredClone(seed.extraSources) : [];
+  let revision = seed ? seed.revision : 0;
+  let clock = 1000;
+  let sequence = 100;
+  const nextId = () => `c0c00000-0000-4000-8000-${(sequence++).toString(16).padStart(12, "0")}`;
+  const nextTimestamp = () => ts(clock++);
+  const experimentCalls: ExperimentRequest[] = [];
+  const planCalls: PlanRequest[] = [];
+  const gates = new Map<string, Promise<void>[]>();
+  const failures = new Map<string, ExperimentResult>();
+  function holdNext(kind: string): () => void {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => { release = resolve; });
+    const queue = gates.get(kind) ?? [];
+    queue.push(promise);
+    gates.set(kind, queue);
+    return release;
+  }
+  function failNext(kind: string, result: ExperimentResult): void { failures.set(kind, result); }
+  function experimentResult(experiment: Experiment): ExperimentResult {
+    return { status: "experiment", revision, experiment: structuredClone(experiment) };
+  }
+  function sources(): ExperimentRecordSource[] {
+    return [
+      ...experiments.map((experiment) => ({
+        planId: plan.id, pathId: plan.pathId, nodeId: plan.nodeId, unitTitle: plan.unitTitle, experiment,
+      })),
+      ...extraSources,
+    ];
+  }
+  host.setCall(async (operation, input) => {
+    if (operation === PRACTICE_OPERATION) {
+      const request = input as PlanRequest;
+      planCalls.push(request);
+      if (request.kind === "list") {
+        return { status: "list", total: 1, entries: [{ status: "plan", summary: {
+          id: plan.id, objective: plan.objective, unitTitle: plan.unitTitle, attemptStatus: plan.attemptStatus,
+        } }] };
+      }
+      if (request.kind === "get") return { status: "plan", plan };
+      assert.fail(`Unexpected practice request ${request.kind}`);
+    }
+    assert.equal(operation, EXPERIMENT_OPERATION);
+    const request = readExperimentRequest(input);
+    assert.ok(request, `UI sent invalid experiment request: ${JSON.stringify(input)?.slice(0, 200)}`);
+    experimentCalls.push(request);
+    let result: ExperimentResult;
+    const failure = failures.get(request.kind);
+    if (failure) {
+      failures.delete(request.kind);
+      result = failure;
+    } else if (request.kind === "compare") {
+      const computed = compareExperimentSources(sources(), request.filters);
+      result = {
+        status: "comparison", comparison: computed.comparison, facets: computed.facets,
+        truncated: false, categoriesTruncated: computed.categoriesTruncated,
+        issues: { corrupt: 0, incompatible: 0, unavailable: 0, stale: 0 },
+      };
+    } else if (request.planId !== plan.id) {
+      result = { status: "not_found" };
+    } else if (request.kind === "list") {
+      result = { status: "list", revision, experiments: experiments.map(summarizeExperiment) };
+    } else if (request.kind === "get") {
+      const experiment = experiments.find(({ id }) => id === request.experimentId);
+      result = experiment ? experimentResult(experiment) : { status: "not_found" };
+    } else if (request.kind === "export") {
+      const experiment = experiments.find(({ id }) => id === request.experimentId);
+      if (!experiment) result = { status: "not_found" };
+      else {
+        const content = `${JSON.stringify(buildExperimentExport({
+          planId: plan.id, pathId: plan.pathId, nodeId: plan.nodeId, unitTitle: plan.unitTitle, experiment,
+        }), null, 2)}\n`;
+        result = {
+          status: "export", filename: `ultrathinking-experiment-${experiment.id}.json`, mediaType: "application/json",
+          content, bytes: Buffer.byteLength(content, "utf8"),
+        };
+      }
+    } else if (request.planRevision !== plan.revision || request.revision !== revision) {
+      result = { status: "conflict" };
+    } else if (request.kind === "create") {
+      const experiment: Experiment = { id: nextId(), question: request.question, createdAt: nextTimestamp(), attempts: [] };
+      experiments = [experiment, ...experiments];
+      revision += 1;
+      result = experimentResult(experiment);
+    } else if (request.kind === "begin") {
+      const index = experiments.findIndex(({ id }) => id === request.experimentId);
+      if (index < 0) result = { status: "not_found" };
+      else if (experiments[index]!.attempts.some(({ status }) => status === "pending")) result = { status: "conflict" };
+      else {
+        experiments[index] = {
+          ...experiments[index]!,
+          attempts: [{
+            id: nextId(), status: "pending", phase: request.phase, method: request.method,
+            confidenceBefore: request.confidence, startedAt: nextTimestamp(), planRevision: request.planRevision,
+          }, ...experiments[index]!.attempts],
+        };
+        revision += 1;
+        result = experimentResult(experiments[index]!);
+      }
+    } else if (request.kind === "complete") {
+      const experimentIndex = experiments.findIndex(({ id }) => id === request.experimentId);
+      const experiment = experiments[experimentIndex];
+      const attempt = experiment?.attempts.find(({ id }) => id === request.attemptId);
+      if (!experiment || !attempt) result = { status: "not_found" };
+      else if (attempt.status !== "pending") result = { status: "conflict" };
+      else {
+        const finished: CompletedExperimentAttempt = {
+          id: attempt.id, status: "completed", phase: attempt.phase, method: attempt.method,
+          confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt,
+          planRevision: attempt.planRevision, completedAt: nextTimestamp(),
+          performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
+          feedback: request.feedback, reflection: request.reflection,
+        };
+        experiments[experimentIndex] = {
+          ...experiment, attempts: experiment.attempts.map((item) => item.id === attempt.id ? finished : item),
+        };
+        revision += 1;
+        result = experimentResult(experiments[experimentIndex]!);
+      }
+    } else {
+      const experimentIndex = experiments.findIndex(({ id }) => id === request.experimentId);
+      const experiment = experiments[experimentIndex];
+      const attempt = experiment?.attempts.find(({ id }) => id === request.attemptId);
+      if (!experiment || !attempt) result = { status: "not_found" };
+      else if (attempt.status !== "pending") result = { status: "conflict" };
+      else {
+        experiments[experimentIndex] = { ...experiment, attempts: experiment.attempts.filter(({ id }) => id !== attempt.id) };
+        revision += 1;
+        result = experimentResult(experiments[experimentIndex]!);
+      }
+    }
+    const queue = gates.get(request.kind);
+    if (queue?.length) await queue.shift();
+    return result;
+  });
+  return {
+    host, experimentCalls, planCalls, holdNext, failNext,
+    state: () => ({ revision, experiments, extraSources }),
+    setExtraSources(value: ExperimentRecordSource[]) { extraSources = value; },
+  };
+}
+
+function buttons(root: HTMLElement): HTMLButtonElement[] {
+  return [...root.querySelectorAll("button")] as unknown as HTMLButtonElement[];
+}
+function findButton(root: HTMLElement, text: string): HTMLButtonElement | undefined {
+  return buttons(root).find((button) => button.textContent === text);
+}
+function requireButton(root: HTMLElement, text: string): HTMLButtonElement {
+  const found = findButton(root, text);
+  assert.ok(found, `button not found: ${text}; present: ${buttons(root).map((button) => button.textContent).join(" | ")}`);
+  return found;
+}
+function field<T extends HTMLElement>(root: HTMLElement, label: string): T {
+  const found = root.querySelector<T>(`[aria-label="${label}"]`);
+  assert.ok(found, `field not found: ${label}`);
+  return found;
+}
+function typeInto(host: ReturnType<typeof createFrontendDouble>, root: HTMLElement, label: string, value: string): void {
+  const target = field<HTMLInputElement | HTMLTextAreaElement>(root, label);
+  target.value = value;
+  target.dispatchEvent(new host.Event("input") as unknown as globalThis.Event);
+}
+function changeSelect(host: ReturnType<typeof createFrontendDouble>, root: HTMLElement, label: string, value: string): void {
+  const target = field<HTMLSelectElement>(root, label);
+  const option = [...target.querySelectorAll("option")].find((entry) => entry.value === value);
+  assert.ok(option, `option not found for ${label}: ${value}`);
+  for (const entry of [...target.querySelectorAll("option")]) {
+    if (entry !== option) entry.selected = false;
+  }
+  option.selected = true;
+  target.dispatchEvent(new host.Event("change") as unknown as globalThis.Event);
+}
+function observeReadout(root: HTMLElement, label: string): HTMLElement {
+  const found = root.querySelector(`[aria-label="${label}"]`);
+  assert.ok(found, `confidence readout not found: ${label}`);
+  return found as HTMLElement;
+}
+
+test("saved-plan UI loads experiments lazily, captures confidence before completion, and exports/disposes cleanly", async () => {
+  const mock = setupMock();
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountPracticePlans(host.ctx)(container, controller.signal) as () => void;
+  await flush();
+  requireButton(container, "Compare practice methods — Velora unit (In progress)").click();
+  await flush();
+  const section = container.querySelector<HTMLElement>('[aria-label="Experiments and method comparison"]');
+  assert.ok(section);
+  assert.match(section.textContent ?? "", /nothing here changes Learning Path progression or declares mastery/);
+  assert.equal(mock.experimentCalls.length, 0, "opening a saved plan must not load experiments until requested");
+  assert.equal(findButton(section, "Load experiments")?.textContent, "Load experiments");
+
+  requireButton(section, "Load experiments").click();
+  await flush();
+  assert.deepEqual(mock.experimentCalls.map(({ kind }) => kind), ["list", "compare"]);
+  assert.match(section.textContent ?? "", /No experiments saved for this plan yet/);
+  assert.equal(findButton(section, "Create experiment")?.disabled, true, "create is disabled until a question is entered");
+
+  typeInto(host, section, "Experiment question", "Does retrieval reduce missed steps?");
+  assert.equal(findButton(section, "Create experiment")?.disabled, false);
+  requireButton(section, "Create experiment").click();
+  await flush();
+  const create = mock.experimentCalls.find(({ kind }) => kind === "create");
+  assert.deepEqual(create, {
+    kind: "create", planId: plan.id, planRevision: plan.revision, revision: 0,
+    question: "Does retrieval reduce missed steps?",
+  });
+  assert.equal(requireButton(section, "Start attempt (save confidence)").disabled, false,
+    "the displayed confidence rating is ready to capture on Start attempt");
+  assert.match(section.textContent ?? "", /Start attempt captures the displayed confidence before evidence or feedback/);
+  assert.equal(field<HTMLSelectElement>(section, "Confidence before checking feedback").value, "50");
+
+  changeSelect(host, section, "Confidence before checking feedback", "70");
+  assert.equal(findButton(section, "Start attempt (save confidence)")?.disabled, false);
+  findButton(section, "Start attempt (save confidence)")!.click();
+  await flush();
+  const begin = mock.experimentCalls.find(({ kind }) => kind === "begin");
+  assert.ok(begin?.kind === "begin");
+  assert.deepEqual(Object.keys(begin).sort(), ["confidence", "experimentId", "kind", "method", "phase", "planId", "planRevision", "revision"].sort());
+  assert.equal(begin.phase, "before");
+  assert.equal(begin.method, "retrieval");
+  assert.equal(begin.confidence, 70);
+  assert.match(section.textContent ?? "", /Pre-feedback confidence \(captured before any evidence or feedback\)/);
+  assert.equal(observeReadout(section, "Pre-feedback confidence for pending Before intervention attempt").textContent, "70%");
+  const completeButton = requireButton(section, "Save completed attempt");
+  assert.equal(completeButton.disabled, true);
+  typeInto(host, section, "Performance evidence (learner-reported)", "Checked six answers against the answer key; four matched.");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, true, "reflection is required too");
+  typeInto(host, section, "Error categories", "Step missed, Sign error");
+  typeInto(host, section, "Learner reflection", "I still miss the same step when I skip the check.");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, false);
+  requireButton(section, "Feedback by provenance (optional)").click();
+  await flush();
+  assert.match(section.textContent ?? "", /AI feedback · learner-recorded · not performance evidence/);
+  typeInto(host, section, "Human feedback source", "Study partner");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, true, "partial feedback pairs cannot be saved");
+  typeInto(host, section, "Human feedback", "The second explanation was clearer.");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, false);
+  typeInto(host, section, "Human feedback source", "");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, true);
+  typeInto(host, section, "Human feedback source", "Study partner");
+  typeInto(host, section, "AI feedback source", "AI critique note");
+  typeInto(host, section, "AI feedback", "Show the intermediate step.");
+  requireButton(section, "Save completed attempt").click();
+  await flush();
+  const complete = mock.experimentCalls.find(({ kind }) => kind === "complete");
+  assert.ok(complete?.kind === "complete");
+  assert.deepEqual(Object.keys(complete).sort(), [
+    "attemptId", "errorCategories", "experimentId", "feedback", "kind", "performanceEvidence", "planId", "planRevision", "reflection", "revision",
+  ].sort());
+  assert.equal(complete.performanceEvidence, "Checked six answers against the answer key; four matched.");
+  assert.deepEqual(complete.errorCategories, ["Step missed", "Sign error"]);
+  assert.equal(complete.reflection, "I still miss the same step when I skip the check.");
+  assert.deepEqual(complete.feedback, [
+    { provenance: "ai", attribution: "AI critique note", text: "Show the intermediate step." },
+    { provenance: "human", attribution: "Study partner", text: "The second explanation was clearer." },
+  ]);
+  assert.deepEqual(mock.experimentCalls.filter(({ kind }) => kind === "begin" || kind === "complete").map(({ kind }) => kind), ["begin", "complete"]);
+  assert.match(section.textContent ?? "", /Attempt history \(1 completed\)/);
+  const historyToggle = buttons(section).find((button) => button.textContent?.startsWith("Before intervention · Retrieval"));
+  assert.ok(historyToggle);
+  historyToggle.click();
+  await flush();
+  assert.match(section.textContent ?? "", /Learner-reported performance evidence · unverified/);
+  assert.match(section.textContent ?? "", /AI feedback · learner-recorded · not performance evidence/);
+  assert.match(section.textContent ?? "", /Human feedback · learner-recorded/);
+  assert.match(section.textContent ?? "", /Step missed/);
+  assert.match(section.textContent ?? "", /Checked six answers against the answer key/);
+  assert.equal(observeReadout(section, "Stored pre-feedback confidence for Before intervention attempt").textContent, "70%");
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountConfidencePicker"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountConfidenceReadout"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountSegmentedControl"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountSelect"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountBadge"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountDisclosure"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountInput"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountTextarea"));
+  assert.ok(host.ui.calls.some(({ method }) => method === "mountMarkdown"));
+
+  // A second, after-intervention attempt then an explicitly discarded pending attempt.
+  changeSelect(host, section, "Attempt phase", "after");
+  changeSelect(host, section, "Practice method for attempt", "drill");
+  changeSelect(host, section, "Confidence before checking feedback", "90");
+  findButton(section, "Start attempt (save confidence)")!.click();
+  await flush();
+  assert.equal(mock.experimentCalls.at(-2)?.kind, "begin");
+  const secondBegin = mock.experimentCalls.filter(({ kind }) => kind === "begin")[1];
+  assert.ok(secondBegin?.kind === "begin");
+  assert.equal(secondBegin.phase, "after");
+  assert.equal(secondBegin.method, "drill");
+  assert.equal(secondBegin.confidence, 90);
+  typeInto(host, section, "Performance evidence (learner-reported)", "Solved five new problems unaided.");
+  typeInto(host, section, "Learner reflection", "A different method seemed to help on new problems.");
+  requireButton(section, "Save completed attempt").click();
+  await flush();
+  const secondComplete = mock.experimentCalls.filter(({ kind }) => kind === "complete")[1];
+  assert.ok(secondComplete?.kind === "complete");
+  assert.deepEqual(secondComplete.errorCategories, []);
+  assert.deepEqual(secondComplete.feedback, []);
+  assert.match(section.textContent ?? "", /Attempt history \(2 completed\)/);
+  assert.equal(observeReadout(section, "Latest pre-feedback confidence for After intervention attempts").textContent, "90%");
+  assert.match(section.textContent ?? "", /Matching completed attempts: 2 across 1 experiment\(s\)/);
+
+  changeSelect(host, section, "Attempt phase", "before");
+  changeSelect(host, section, "Confidence before checking feedback", "30");
+  findButton(section, "Start attempt (save confidence)")!.click();
+  await flush();
+  requireButton(section, "Discard unfinished attempt").click();
+  await flush();
+  assert.ok(mock.experimentCalls.some(({ kind }) => kind === "discard"));
+  assert.match(section.textContent ?? "", /Unfinished attempt discarded/);
+  assert.equal(findButton(section, "Discard unfinished attempt"), undefined);
+  assert.doesNotMatch(section.textContent ?? "", /Finish pending attempt/);
+  assert.match(section.textContent ?? "", /Attempt history \(2 completed\)/);
+
+  // Export is a read-only snapshot with bounded metadata.
+  requireButton(section, "Export this experiment (JSON)").click();
+  await flush();
+  const exportRequest = mock.experimentCalls.find(({ kind }) => kind === "export");
+  assert.ok(exportRequest?.kind === "export");
+  const exportArea = field<HTMLTextAreaElement>(section, "Experiment export JSON");
+  assert.equal(exportArea.readOnly, true);
+  const exported = JSON.parse(exportArea.value) as { format: string; experiment: Experiment; comparison: { attemptCount: number } };
+  assert.equal(exported.format, "ultrathinking.experiment-export");
+  assert.equal(exported.experiment.question, "Does retrieval reduce missed steps?");
+  assert.equal(exported.comparison.attemptCount, 2);
+  assert.match(section.textContent ?? "", /File: ultrathinking-experiment-.*\.json/);
+
+  // Metric explanation popover, then unmount must dispose every host widget/popover and subscription.
+  requireButton(section, "How comparison counts work").click();
+  await flush();
+  const popover = host.document.querySelector(".host-popover");
+  assert.ok(popover);
+  assert.match(popover.textContent ?? "", /No average or score is calculated/i);
+  assert.match(popover.textContent ?? "", /does not declare a universal winner or mastery/i);
+  assert.ok(host.ui.calls.some(({ method }) => method === "openPopover"));
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(container.textContent, "");
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("comparison filters slice by method, provenance and unit; late async results cannot overwrite newer filters", async () => {
+  const seed = seededSources();
+  const mock = setupMock({ seed });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const initialCompare = mock.experimentCalls.find(({ kind }) => kind === "compare");
+  assert.ok(initialCompare?.kind === "compare");
+  assert.deepEqual(initialCompare.filters, EMPTY_EXPERIMENT_FILTERS);
+  assert.match(container.textContent ?? "", /Matching completed attempts: 4 across 2 experiment\(s\)/);
+  assert.match(container.textContent ?? "", /Does retrieval reduce missed steps\?/);
+  assert.equal(observeReadout(container, "Latest pre-feedback confidence for Before intervention attempts").textContent, "30%");
+  assert.equal(observeReadout(container, "Latest pre-feedback confidence for After intervention attempts").textContent, "70%");
+  assert.match(container.textContent ?? "", /Performance evidence is recorded separately/);
+
+  changeSelect(host, container, "Comparison practice method filter", "drill");
+  await flush();
+  const byMethod = mock.experimentCalls.filter(({ kind }) => kind === "compare").at(-1);
+  assert.ok(byMethod?.kind === "compare");
+  assert.deepEqual(byMethod.filters, { ...EMPTY_EXPERIMENT_FILTERS, method: "drill" });
+  assert.match(container.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+  assert.match(container.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+  assert.equal(observeReadout(container, "Latest pre-feedback confidence for After intervention attempts").textContent, "90%");
+  assert.equal(findButton(container, "Latest pre-feedback confidence for Before intervention attempts"), undefined);
+
+  changeSelect(host, container, "Comparison feedback provenance filter", "ai");
+  await flush();
+  const byProvenance = mock.experimentCalls.filter(({ kind }) => kind === "compare").at(-1);
+  assert.ok(byProvenance?.kind === "compare");
+  assert.deepEqual(byProvenance.filters, { ...EMPTY_EXPERIMENT_FILTERS, method: "drill", provenance: "ai" });
+  assert.match(container.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+
+  changeSelect(host, container, "Comparison practice method filter", "all");
+  changeSelect(host, container, "Comparison feedback provenance filter", "all");
+  await flush();
+  const otherUnitKey = `${otherUnit.pathId}|${otherUnit.nodeId}`;
+  changeSelect(host, container, "Comparison target unit filter", otherUnitKey);
+  await flush();
+  const byUnit = mock.experimentCalls.filter(({ kind }) => kind === "compare").at(-1);
+  assert.ok(byUnit?.kind === "compare");
+  assert.deepEqual(byUnit.filters, { ...EMPTY_EXPERIMENT_FILTERS, unit: otherUnit });
+  assert.match(container.textContent ?? "", /Matching completed attempts: 2 across 1 experiment\(s\)/);
+  assert.match(container.textContent ?? "", /Other unit/);
+
+  // Delayed drill result must be ignored after a newer direct_practice filter request settles first.
+  changeSelect(host, container, "Comparison target unit filter", "all");
+  await flush();
+  const releaseDelayed = mock.holdNext("compare");
+  changeSelect(host, container, "Comparison practice method filter", "drill");
+  await tick();
+  changeSelect(host, container, "Comparison practice method filter", "direct_practice");
+  await flush();
+  assert.match(container.textContent ?? "", /No completed attempts match these filters/);
+  assert.match(container.textContent ?? "", /Matching completed attempts: 0 across 0 experiment\(s\)/);
+  releaseDelayed();
+  await flush();
+  assert.match(container.textContent ?? "", /Matching completed attempts: 0 across 0 experiment\(s\)/,
+    "a late response for an older filter cannot replace the newer comparison");
+  const lastCompare = mock.experimentCalls.filter(({ kind }) => kind === "compare").at(-1);
+  assert.ok(lastCompare?.kind === "compare");
+  assert.deepEqual(lastCompare.filters, { ...EMPTY_EXPERIMENT_FILTERS, method: "direct_practice" });
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(container.textContent, "");
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("resync retains an unsaved completion draft, rejected saves keep it, and a late result after unmount is ignored", async () => {
+  const mock = setupMock({
+    seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{
+      id: eid(9), question: "Resync test", createdAt: ts(0), attempts: [pending(aid(9), ts(1), 50)],
+    }] },
+  });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  assert.equal(observeReadout(container, "Pre-feedback confidence for pending Before intervention attempt").textContent, "50%");
+  typeInto(host, container, "Performance evidence (learner-reported)", "Draft evidence survives resync.");
+  typeInto(host, container, "Learner reflection", "Draft reflection survives resync.");
+  const callsBeforeResync = mock.experimentCalls.length;
+  host.resync();
+  await flush();
+  assert.ok(mock.experimentCalls.length > callsBeforeResync, "resync reloads authoritative state");
+  assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value, "Draft evidence survives resync.");
+  assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").value, "Draft reflection survives resync.");
+  assert.equal(mock.experimentCalls.some(({ kind }) => kind === "begin" || kind === "complete"), false);
+
+  mock.failNext("complete", { status: "provider_unavailable" });
+  requireButton(container, "Save completed attempt").click();
+  await flush();
+  assert.match(container.textContent ?? "", /Learning Path is unavailable or unreadable/);
+  assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value, "Draft evidence survives resync.");
+  assert.match(container.textContent ?? "", /Finish pending attempt/);
+
+  const releaseLate = mock.holdNext("complete");
+  requireButton(container, "Save completed attempt").click();
+  await tick();
+  controller.abort();
+  unmount();
+  releaseLate();
+  await flush();
+  assert.equal(container.textContent, "");
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+  assert.equal(host.resyncSubscriptions(), 0);
+});

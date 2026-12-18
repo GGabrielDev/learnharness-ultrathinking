@@ -2,15 +2,19 @@
  * session companion. Each handle is scoped to the supplied mount signal and
  * disposed explicitly on section teardown. */
 import type {
-  PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
-  PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps, PluginMarkdownProps, PluginPopoverProps,
-  PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetHandle,
+  PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginConfidencePickerProps, PluginConfidenceReadoutProps,
+  PluginDisclosureProps, PluginFocusableWidgetHandle, PluginHighlightCodeProps, PluginHighlightCodeResult,
+  PluginInputProps, PluginMarkdownProps, PluginPopoverProps, PluginSelectProps, PluginTextareaProps, PluginUi,
+  PluginWidgetHandle,
 } from "learnharness-plugin-api";
 
 export interface HostUiScope {
   button(container: HTMLElement, props: PluginButtonProps): PluginWidgetHandle<PluginButtonProps>;
   badge(container: HTMLElement, props: PluginBadgeProps): PluginWidgetHandle<PluginBadgeProps>;
   select(container: HTMLElement, props: PluginSelectProps): PluginFocusableWidgetHandle<PluginSelectProps>;
+  segmentedControl(container: HTMLElement, props: PluginSelectProps): PluginFocusableWidgetHandle<PluginSelectProps>;
+  confidencePicker(container: HTMLElement, props: PluginConfidencePickerProps): PluginFocusableWidgetHandle<PluginConfidencePickerProps>;
+  confidenceReadout(container: HTMLElement, props: PluginConfidenceReadoutProps): PluginWidgetHandle<PluginConfidenceReadoutProps>;
   input(container: HTMLElement, props: PluginInputProps): PluginFocusableWidgetHandle<PluginInputProps>;
   textarea(container: HTMLElement, props: PluginTextareaProps): PluginFocusableWidgetHandle<PluginTextareaProps>;
   checkbox(container: HTMLElement, props: PluginCheckboxProps): PluginFocusableWidgetHandle<PluginCheckboxProps>;
@@ -62,6 +66,9 @@ export function createHostUi(ui: PluginUi, signal: AbortSignal): HostUiScope {
     button: (container, props) => track(ui.mountButton(container, props, options)),
     badge: (container, props) => track(ui.mountBadge(container, props, options)),
     select: (container, props) => trackFocusable(ui.mountSelect(container, props, options)),
+    segmentedControl: (container, props) => trackFocusable(ui.mountSegmentedControl(container, props, options)),
+    confidencePicker: (container, props) => trackFocusable(ui.mountConfidencePicker(container, props, options)),
+    confidenceReadout: (container, props) => track(ui.mountConfidenceReadout(container, props, options)),
     input: (container, props) => trackFocusable(ui.mountInput(container, props, options)),
     textarea: (container, props) => trackFocusable(ui.mountTextarea(container, props, options)),
     checkbox: (container, props) => trackFocusable(ui.mountCheckbox(container, props, options)),

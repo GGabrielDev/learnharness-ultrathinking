@@ -30,9 +30,10 @@ an optional caller-side dependency; if it is unavailable, the command exits `2`
 and writes a blocked evidence record instead of claiming success.
 
 This adapter covers the M0–M4 sidebar/plan/session flow only. It does not yet
-assert the 0.9.0 in-session side panel, selection action, or plan handoff, and
-it has not been run against a live 0.9.0 host for this change. Do not describe
-a passing unit or fixture run as a live-host verification of M5.5.
+assert the 0.9.0 in-session side panel, selection action, plan handoff, direct
+practice or M7 experiments, and it has not been run against a live 0.9.0 host
+for this change. Do not describe a passing unit or fixture run as a live-host
+verification of M5.5, M6 or M7.
 
 Offline testing is adapter-specific. Do not pass `--require-offline` unless the
 disposable host has a safe toggle command or equivalent fixture adapter. A future

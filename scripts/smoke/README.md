@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M6 backend smoke test:
+Run the deterministic M0–M7 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -44,6 +44,15 @@ and the checked-in synthetic Velora fixture. It asserts:
   missing native session, then reads offline and refuses an offline write.
   The UI tests use SDK doubles for controlled widgets, disclosure gating,
   resync, draft restoration and disposal.
+- M7 experiments reject blank questions, create a versioned per-plan journal,
+  save a pending attempt containing pre-feedback confidence only, reject a
+  second pending attempt, complete it with separate performance evidence, error
+  categories, feedback provenance and reflection, then verify before/after
+  comparison counts, bounded filters, deterministic export, restart persistence,
+  offline reads/export, an unchanged Learning Path, and offline write refusal.
+  Saved-plan UI, host-controlled confidence/segmented widgets, metric popover,
+  draft retention across resync, stale-response prevention and disposal are
+  covered by SDK-double tests, not a live host or browser.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass
@@ -52,8 +61,8 @@ is a deterministic fixture/API result, **not** a live LearnHarness result.
 ## Explicit real-host boundary
 
 The [explicit browser adapter](README-real.md) requires a caller-supplied
-synthetic instance and covers M0–M4 only. It does not exercise M6. No shared
-host or live browser is used by the fixture check.
+synthetic instance and covers M0–M4 only. It does not exercise M5.5, M6 or M7.
+No shared host or live browser is used by the fixture check.
 
 ## Evidence and CI
 

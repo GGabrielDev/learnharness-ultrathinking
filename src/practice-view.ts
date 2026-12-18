@@ -3,6 +3,7 @@ import { artifactPanel } from "./artifact-view.ts";
 import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
+import { mountExperiments } from "./experiment-view.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
 import type { PlanHandoff } from "./plan-handoff.ts";
@@ -120,6 +121,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
   const directDrafts = createDirectDrafts();
   return (container, signal) => {
     let disposeDirect: (() => void) | undefined;
+    let disposeExperiments: (() => void) | undefined;
     const document = container.ownerDocument;
     const body = element(document, "section");
     body.className = "ultrathinking-browser";
@@ -162,6 +164,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
     async function loadList(offset: number, selectPlanId: string | null = null): Promise<void> {
       list.replaceChildren();
       disposeDirect?.();
+      disposeExperiments?.();
       editor.replaceChildren();
       const result = await request({ kind: "list", offset });
       if (!result || !live()) return;
@@ -202,6 +205,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
 
     async function loadPlan(id: string, open?: HTMLButtonElement): Promise<void> {
       disposeDirect?.();
+      disposeExperiments?.();
       editor.replaceChildren();
       const result = await request({ kind: "get", id });
       if (!result || !live()) return;
@@ -229,10 +233,11 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
         element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions, artifacts);
       if (ctx.ui) {
         disposeDirect = mountDirectPractice(ctx, editor, { planId: id, signal, drafts: directDrafts });
+        disposeExperiments = mountExperiments(ctx, editor, { planId: id, signal });
       }
     }
 
     void loadList(0, initialPlanId);
-    return () => { disposed = true; disposeDirect?.(); body.remove(); };
+    return () => { disposed = true; disposeDirect?.(); disposeExperiments?.(); body.remove(); };
   };
 }
