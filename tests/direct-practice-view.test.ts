@@ -156,6 +156,70 @@ test("remount during checklist save waits for the result and retains the account
   second.controller.abort(); unregister();
 });
 
+test("same-key mounts share unsaved input without letting stale cleanup erase it", async () => {
+  const { host, mount, unregister } = setup();
+  const first = await mount();
+  const second = await mount();
+  first.type("What did you attempt?", "Keep this account");
+  const checkbox = second.root.querySelector<HTMLInputElement>('.ultrathinking-direct input[type="checkbox"]');
+  assert.ok(checkbox);
+  checkbox.checked = true;
+  checkbox.dispatchEvent(new host.Event("change"));
+  assert.equal(first.field("What did you attempt?").value, "Keep this account");
+  second.controller.abort();
+  const reopened = await mount();
+  assert.equal(reopened.field("What did you attempt?").value, "Keep this account");
+  assert.equal(reopened.root.querySelector<HTMLInputElement>('.ultrathinking-direct input[type="checkbox"]')?.checked, true);
+  first.controller.abort();
+  reopened.controller.abort(); unregister();
+});
+
+test("checklist-only saves release retained draft capacity", async () => {
+  const { host, mount, unregister } = setup();
+  for (let index = 0; index < 12; index += 1) {
+    const editor = await mount(`checklist-${index}`);
+    const checkbox = editor.root.querySelector<HTMLInputElement>('.ultrathinking-direct input[type="checkbox"]');
+    assert.ok(checkbox);
+    checkbox.checked = true;
+    checkbox.dispatchEvent(new host.Event("change"));
+    editor.button("Save checklist").click();
+    await tick(); await tick();
+    editor.controller.abort();
+  }
+  const thirteenth = await mount("checklist-12");
+  thirteenth.type("What did you attempt?", "A new editor is available");
+  assert.equal(thirteenth.field("What did you attempt?").value, "A new editor is available");
+  thirteenth.controller.abort(); unregister();
+});
+
+test("closing pristine editors leaves capacity for a later editor", async () => {
+  const { mount, unregister } = setup();
+  for (let index = 0; index < 12; index += 1) {
+    const editor = await mount(`pristine-${index}`);
+    editor.controller.abort();
+  }
+  const thirteenth = await mount("pristine-12");
+  thirteenth.type("What did you attempt?", "Pristine capacity is free");
+  assert.equal(thirteenth.field("What did you attempt?").value, "Pristine capacity is free");
+  thirteenth.controller.abort(); unregister();
+});
+
+test("discarding a retained UI draft frees capacity for another editor", async () => {
+  const { mount, unregister } = setup();
+  for (let index = 0; index < 12; index += 1) {
+    const editor = await mount(`retained-${index}`);
+    editor.type("What did you attempt?", `Unsaved ${index}`);
+    editor.controller.abort();
+  }
+  const discardEditor = await mount("retained-0");
+  discardEditor.button("Discard local evidence draft").click();
+  discardEditor.controller.abort();
+  const next = await mount("retained-12");
+  next.type("What did you attempt?", "Capacity is available");
+  assert.equal(next.field("What did you attempt?").value, "Capacity is available");
+  next.controller.abort(); unregister();
+});
+
 test("clean direct-practice drafts do not consume capacity and discard releases a dirty slot", () => {
   const drafts = createDirectDrafts();
   const makeDraft = (dirty: boolean) => ({ revision: 1, task: newTask("direct"), account: "", observedErrors: "", constraints: "",
@@ -177,6 +241,9 @@ test("clean direct-practice drafts do not consume capacity and discard releases 
   drafts.discard("dirty-0");
   assert.equal(drafts.put("dirty-overflow", makeDraft(true)), true);
   assert.equal(drafts.get("dirty-1")?.account, "Unsaved account 1", "other unsaved work remains intact");
+  const shared = drafts.get("dirty-1");
+  assert.ok(shared);
+  assert.equal(drafts.put("dirty-1", shared), true, "updating an existing retained draft remains allowed at capacity");
 });
 
 test("a selected transfer seed uses the exact selection target and only the explicit tutor excerpt operation", async () => {
