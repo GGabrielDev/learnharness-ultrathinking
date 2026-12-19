@@ -177,15 +177,23 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(experimentBegin.experiment.attempts[0].confidenceBefore, 70);
   const experimentTaskContext = { objective: updated.plan.objective, evidenceRequirements: updated.plan.evidence };
   assert.deepEqual(experimentBegin.experiment.attempts[0].taskContext, experimentTaskContext);
+  assert.equal("independentEvidence" in experimentBegin.experiment.attempts[0], false);
+  const experimentBeforeExternal = { provenance: "environment", attribution: "Synthetic answer key", observation: "Four of six answers matched." };
   const experimentFile = path.join(pluginData, "experiments", `${planId}.json`);
   const experimentPendingBytes = fs.readFileSync(experimentFile, "utf8");
   assert.equal(JSON.parse(experimentPendingBytes).schemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(JSON.parse(experimentPendingBytes).pathId, pathId);
   assert.equal(JSON.parse(experimentPendingBytes).nodeId, node.id);
   assert.deepEqual(JSON.parse(experimentPendingBytes).experiments[0].attempts[0].taskContext, experimentTaskContext);
-  assert.doesNotMatch(experimentPendingBytes, /performanceEvidence|errorCategories|reflection/);
+  assert.doesNotMatch(experimentPendingBytes, /performanceEvidence|errorCategories|independentEvidence|reflection/);
   assert.deepEqual(experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 2,
     experimentId, phase: "after", method: "drill", confidence: 90 }), { status: "conflict" });
+  assert.deepEqual(experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 2,
+    experimentId, attemptId: experimentAttemptId, performanceEvidence: "Synthetic account.",
+    errorCategories: [], independentEvidence: { provenance: "ai", attribution: "Synthetic AI", observation: "Try again." },
+    feedback: [], reflection: "Synthetic reflection." }), { status: "invalid" });
+  assert.equal(fs.readFileSync(experimentFile, "utf8"), experimentPendingBytes,
+    "AI provenance cannot be stored as independent performance evidence");
   const experimentFeedback = [
     { provenance: "human", attribution: "Synthetic peer", text: "The second explanation was clearer." },
     { provenance: "environment", attribution: "Synthetic answer key", text: "One answer did not match." },
@@ -194,24 +202,30 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   ];
   const experimentCompleted = experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 2,
     experimentId, attemptId: experimentAttemptId, performanceEvidence: "Checked six answers against the answer key.",
-    errorCategories: ["Step missed"], feedback: experimentFeedback, reflection: "The same step was missed." });
+    errorCategories: ["Step missed"], independentEvidence: experimentBeforeExternal,
+    feedback: experimentFeedback, reflection: "The same step was missed." });
   assert.equal(experimentCompleted.status, "experiment");
   assert.equal(experimentCompleted.experiment.attempts[0].confidenceBefore, 70);
   assert.deepEqual(experimentCompleted.experiment.attempts[0].taskContext, experimentTaskContext);
+  assert.deepEqual(experimentCompleted.experiment.attempts[0].independentEvidence, experimentBeforeExternal);
   assert.deepEqual(experimentCompleted.experiment.attempts[0].feedback.map(({ provenance }) => provenance),
     ["human", "environment", "audience", "ai"]);
   const experimentBeginAfter = experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 3,
     experimentId, phase: "after", method: "drill", confidence: 90 });
   assert.equal(experimentBeginAfter.status, "experiment");
+  const experimentAfterExternal = { provenance: "human", attribution: "Synthetic observer", observation: "Solved five problems unaided." };
   const completedAfter = experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 4,
     experimentId, attemptId: experimentBeginAfter.experiment.attempts[0].id, performanceEvidence: "Solved five new problems.",
-    errorCategories: ["step missed", "Sign error"], feedback: [{ provenance: "ai", attribution: "Synthetic AI note", text: "Try a worked example." }],
+    errorCategories: ["step missed", "Sign error"], independentEvidence: experimentAfterExternal,
+    feedback: [{ provenance: "ai", attribution: "Synthetic AI note", text: "Try a worked example." }],
     reflection: "The intervention seemed easier on new problems." });
   assert.equal(completedAfter.status, "experiment");
   assert.deepEqual(completedAfter.experiment.attempts.map(({ status, phase }) => [status, phase]),
     [["completed", "after"], ["completed", "before"]]);
   assert.deepEqual(completedAfter.experiment.attempts.map(({ taskContext }) => taskContext),
     [experimentTaskContext, experimentTaskContext]);
+  assert.deepEqual(completedAfter.experiment.attempts.map(({ independentEvidence }) => independentEvidence),
+    [experimentAfterExternal, experimentBeforeExternal]);
   const experimentBytes = fs.readFileSync(experimentFile, "utf8");
   assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
   assert.equal(fs.readFileSync(path.join(pluginData, "plans", `${planId}.json`), "utf8"), planFileBeforeExperiments);
@@ -224,9 +238,20 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(experimentComparison.comparison.confidence.before.latest.value, 70);
   assert.equal(experimentComparison.comparison.confidence.after.latest.value, 90);
   assert.deepEqual(experimentComparison.comparison.feedback.counts, { ai: 2, environment: 1, human: 1, audience: 1 });
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(experimentComparison.comparison.independentEvidence.itemsTruncated, false);
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.items.map(({ phase, confidenceBefore, provenance, observation }) =>
+    ({ phase, confidenceBefore, provenance, observation })), [
+    { phase: "after", confidenceBefore: 90, provenance: "human", observation: "Solved five problems unaided." },
+    { phase: "before", confidenceBefore: 70, provenance: "environment", observation: "Four of six answers matched." },
+  ]);
   const experimentSliced = experimentCall({ kind: "compare", filters: { method: "drill", provenance: "ai", unit: null } });
   assert.equal(experimentSliced.comparison.attemptCount, 1);
   assert.deepEqual(experimentSliced.comparison.phases, { before: 0, after: 1 });
+  assert.deepEqual(experimentSliced.comparison.independentEvidence.before, { recorded: 0, notRecorded: 0 });
+  assert.deepEqual(experimentSliced.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(experimentSliced.comparison.independentEvidence.items.length, 1);
   const experimentExport = experimentCall({ kind: "export", planId, experimentId });
   assert.equal(experimentExport.status, "export");
   assert.equal(experimentExport.bytes, Buffer.byteLength(experimentExport.content, "utf8"));
@@ -237,7 +262,12 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   assert.equal(exportedExperiment.experiment.attempts.length, 2);
   assert.deepEqual(exportedExperiment.experiment.attempts.map(({ taskContext }) => taskContext),
     [experimentTaskContext, experimentTaskContext]);
+  assert.deepEqual(exportedExperiment.experiment.attempts.map(({ independentEvidence }) => independentEvidence),
+    [experimentAfterExternal, experimentBeforeExternal]);
   assert.equal(exportedExperiment.comparison.attemptCount, 2);
+  assert.deepEqual(exportedExperiment.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(exportedExperiment.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(exportedExperiment.comparison.independentEvidence.items.length, 2);
   dispose(); dispose = activate(context);
   const replayedExperiment = experimentCall({ kind: "get", planId, experimentId });
   assert.equal(replayedExperiment.status, "experiment");

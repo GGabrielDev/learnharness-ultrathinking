@@ -5,14 +5,17 @@ import {
 import type { PlanFields } from "./practice.ts";
 
 export const EXPERIMENT_OPERATION = "practice.experiments";
-// Schema 2 adds task-context snapshots to attempts. Schema 1 journals are accepted as legacy input and upgraded on the next explicit write.
-export const EXPERIMENT_SCHEMA_VERSION = 2;
+// Schema 3 adds independent performance-evidence observations to completed attempts.
+// Schema 1 and 2 journals remain readable/exportable and are upgraded only on the next explicit write.
+export const EXPERIMENT_SCHEMA_VERSION = 3;
+export const PREVIOUS_EXPERIMENT_SCHEMA_VERSION = 2;
 export const LEGACY_EXPERIMENT_SCHEMA_VERSION = 1;
 export type StoredExperimentSchemaVersion =
-  typeof EXPERIMENT_SCHEMA_VERSION | typeof LEGACY_EXPERIMENT_SCHEMA_VERSION;
+  typeof EXPERIMENT_SCHEMA_VERSION | typeof PREVIOUS_EXPERIMENT_SCHEMA_VERSION | typeof LEGACY_EXPERIMENT_SCHEMA_VERSION;
 export const CONFIDENCE_STOPS = [0, 30, 50, 70, 90, 100] as const;
 export const EXPERIMENT_PHASES = { before: "Before intervention", after: "After intervention" } as const;
 export const FEEDBACK_PROVENANCE_LABELS = { ai: "AI", human: "Human", environment: "Environment", audience: "Audience" } as const;
+export const INDEPENDENT_EVIDENCE_SOURCE_LABELS = { human: "Human", environment: "Environment", audience: "Audience" } as const;
 export const EXPERIMENT_METHOD_LABELS: Record<PlanFields["method"], string> = {
   retrieval: "Retrieval", drill: "Drill", direct_practice: "Direct practice", other: "Other",
 };
@@ -22,22 +25,30 @@ export const MAX_ATTEMPTS_PER_PLAN = 40;
 export const EXPERIMENT_LIMITS = {
   question: 300, evidence: 1200, reflection: 1000,
   errorCategory: 80, errorCategories: 6, attribution: 120, feedback: 800,
+  independentAttribution: 120, independentObservation: 1200,
 } as const;
 export const EXPERIMENT_COMPARE_SCAN_LIMIT = 24;
 export const EXPERIMENT_COMPARE_UNIT_LIMIT = 32;
 export const EXPERIMENT_COMPARE_CATEGORY_LIMIT = 40;
+export const EXPERIMENT_COMPARE_EVIDENCE_LIMIT = 24;
 export const EXPERIMENT_EXPORT_FORMAT = "ultrathinking.experiment-export";
-export const EXPERIMENT_EXPORT_VERSION = 2;
+export const EXPERIMENT_EXPORT_VERSION = 3;
 export const MAX_EXPERIMENT_EXPORT_BYTES = 1024 * 1024;
 
 export type ConfidenceStop = (typeof CONFIDENCE_STOPS)[number];
 export type ExperimentPhase = keyof typeof EXPERIMENT_PHASES;
 export type FeedbackProvenance = keyof typeof FEEDBACK_PROVENANCE_LABELS;
+export type IndependentEvidenceSource = keyof typeof INDEPENDENT_EVIDENCE_SOURCE_LABELS;
 export type ExperimentMethod = PlanFields["method"];
 export interface ExperimentFeedback {
   readonly provenance: FeedbackProvenance;
   readonly attribution: string;
   readonly text: string;
+}
+export interface ExperimentIndependentEvidence {
+  readonly provenance: IndependentEvidenceSource;
+  readonly attribution: string;
+  readonly observation: string;
 }
 export interface ExperimentTaskContext {
   readonly objective: string;
@@ -60,6 +71,7 @@ export interface CompletedExperimentAttempt extends AttemptBase {
   readonly completedAt: string;
   readonly performanceEvidence: string;
   readonly errorCategories: readonly string[];
+  readonly independentEvidence: ExperimentIndependentEvidence | null;
   readonly feedback: readonly ExperimentFeedback[];
   readonly reflection: string;
 }
@@ -104,6 +116,27 @@ export interface ExperimentConfidencePhase {
   readonly counts: readonly { readonly value: ConfidenceStop; readonly attempts: number }[];
   readonly latest: { readonly value: ConfidenceStop; readonly startedAt: string } | null;
 }
+export interface ExperimentIndependentEvidenceCount {
+  readonly recorded: number;
+  readonly notRecorded: number;
+}
+export interface ExperimentIndependentEvidenceItem {
+  readonly attemptId: string;
+  readonly experimentId: string;
+  readonly phase: ExperimentPhase;
+  readonly method: ExperimentMethod;
+  readonly confidenceBefore: ConfidenceStop;
+  readonly provenance: IndependentEvidenceSource;
+  readonly attribution: string;
+  readonly observation: string;
+  readonly startedAt: string;
+}
+export interface ExperimentIndependentEvidenceComparison {
+  readonly before: ExperimentIndependentEvidenceCount;
+  readonly after: ExperimentIndependentEvidenceCount;
+  readonly items: readonly ExperimentIndependentEvidenceItem[];
+  readonly itemsTruncated: boolean;
+}
 export interface ExperimentComparison {
   readonly experimentCount: number;
   readonly attemptCount: number;
@@ -111,6 +144,7 @@ export interface ExperimentComparison {
   readonly errorCategories: readonly { readonly category: string; readonly before: number; readonly after: number }[];
   readonly confidence: { readonly before: ExperimentConfidencePhase; readonly after: ExperimentConfidencePhase };
   readonly feedback: { readonly attemptsWithFeedback: number; readonly counts: Readonly<Record<FeedbackProvenance, number>> };
+  readonly independentEvidence: ExperimentIndependentEvidenceComparison;
 }
 export interface ExperimentUnitFacet extends ExperimentUnitFilter {
   readonly unitTitle: string;
@@ -165,8 +199,8 @@ export type ExperimentRequest =
   | {
     readonly kind: "complete"; readonly planId: string; readonly planRevision: number; readonly revision: number;
     readonly experimentId: string; readonly attemptId: string; readonly performanceEvidence: string;
-    readonly errorCategories: readonly string[]; readonly feedback: readonly ExperimentFeedback[];
-    readonly reflection: string;
+    readonly errorCategories: readonly string[]; readonly independentEvidence: ExperimentIndependentEvidence | null;
+    readonly feedback: readonly ExperimentFeedback[]; readonly reflection: string;
   }
   | {
     readonly kind: "discard"; readonly planId: string; readonly planRevision: number; readonly revision: number;
@@ -190,7 +224,7 @@ export type ExperimentResult =
   | { readonly status: ExperimentFailure };
 
 export const experimentStatusText: Record<ExperimentFailure, string> = {
-  invalid: "Check the experiment fields, confidence, evidence, error categories, feedback text and limits.",
+  invalid: "Check the experiment fields, confidence, performance and independent evidence, error categories, feedback text and limits.",
   limit: `This plan has reached its experiment (${MAX_EXPERIMENTS_PER_PLAN}) or attempt limit (${MAX_ATTEMPTS_PER_EXPERIMENT} per experiment, ${MAX_ATTEMPTS_PER_PLAN} per plan), or the record would exceed its size bound. Saved records remain readable.`,
   stale: "This path or unit no longer exists in Learning Path. Saved experiments remain readable and exportable.",
   provider_unavailable: "Learning Path is unavailable or unreadable. Restore it to create or save new attempts. Saved experiments remain readable and exportable.",
@@ -234,6 +268,16 @@ function findMethod(value: unknown): ExperimentMethod | null {
 function findProvenance(value: unknown): FeedbackProvenance | null {
   return typeof value === "string" && Object.hasOwn(FEEDBACK_PROVENANCE_LABELS, value) ? value as FeedbackProvenance : null;
 }
+function findIndependentEvidenceSource(value: unknown): IndependentEvidenceSource | null {
+  return typeof value === "string" && Object.hasOwn(INDEPENDENT_EVIDENCE_SOURCE_LABELS, value)
+    ? value as IndependentEvidenceSource : null;
+}
+function findStoredSchemaVersion(value: unknown): StoredExperimentSchemaVersion | null {
+  if (value === EXPERIMENT_SCHEMA_VERSION) return EXPERIMENT_SCHEMA_VERSION;
+  if (value === PREVIOUS_EXPERIMENT_SCHEMA_VERSION) return PREVIOUS_EXPERIMENT_SCHEMA_VERSION;
+  if (value === LEGACY_EXPERIMENT_SCHEMA_VERSION) return LEGACY_EXPERIMENT_SCHEMA_VERSION;
+  return null;
+}
 
 /** Parse the learner's comma-separated category draft using the same rules as records. */
 export function parseErrorCategoryList(raw: string): string[] | null {
@@ -275,6 +319,15 @@ function readFeedback(raw: unknown): ExperimentFeedback[] | null {
     feedback.push({ provenance, attribution: row.attribution, text: row.text });
   }
   return feedback;
+}
+function readIndependentEvidence(raw: unknown): { value: ExperimentIndependentEvidence | null } | null {
+  if (raw === null) return { value: null };
+  const row = exactObject(raw, ["provenance", "attribution", "observation"]);
+  const provenance = row && findIndependentEvidenceSource(row.provenance);
+  if (!row || !provenance
+    || !clean(row.attribution, EXPERIMENT_LIMITS.independentAttribution, true, true)
+    || !clean(row.observation, EXPERIMENT_LIMITS.independentObservation)) return null;
+  return { value: { provenance, attribution: row.attribution, observation: row.observation } };
 }
 function readFilters(raw: unknown): ExperimentFilters | null {
   const row = exactObject(raw, ["method", "provenance", "unit"]);
@@ -327,16 +380,17 @@ export function readExperimentRequest(input: unknown): ExperimentRequest | null 
     }
     case "complete": {
       const row = exactObject(input, ["kind", "planId", "planRevision", "revision", "experimentId", "attemptId",
-        "performanceEvidence", "errorCategories", "feedback", "reflection"]);
+        "performanceEvidence", "errorCategories", "independentEvidence", "feedback", "reflection"]);
       const categories = row && readErrorCategories(row.errorCategories);
+      const independentEvidence = row && readIndependentEvidence(row.independentEvidence);
       const feedback = row && readFeedback(row.feedback);
       return row && isPlanId(row.planId) && isPlanRevision(row.planRevision) && isJournalRevision(row.revision)
         && isPlanId(row.experimentId) && isPlanId(row.attemptId)
         && clean(row.performanceEvidence, EXPERIMENT_LIMITS.evidence) && clean(row.reflection, EXPERIMENT_LIMITS.reflection)
-        && categories && feedback
+        && categories && independentEvidence && feedback
         ? { kind: "complete", planId: row.planId, planRevision: row.planRevision, revision: row.revision,
           experimentId: row.experimentId, attemptId: row.attemptId, performanceEvidence: row.performanceEvidence,
-          errorCategories: categories, feedback, reflection: row.reflection } : null;
+          errorCategories: categories, independentEvidence: independentEvidence.value, feedback, reflection: row.reflection } : null;
     }
     case "discard": {
       const row = exactObject(input, ["kind", "planId", "planRevision", "revision", "experimentId", "attemptId"]);
@@ -360,14 +414,21 @@ function readTaskContext(raw: unknown): { value: ExperimentTaskContext | null } 
 function readAttempt(raw: unknown, schemaVersion: StoredExperimentSchemaVersion): ExperimentAttempt | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw) || !("status" in raw)) return null;
   const baseKeys = ["id", "status", "phase", "method", "confidenceBefore", "startedAt", "planRevision"];
-  const attemptKeys = schemaVersion === EXPERIMENT_SCHEMA_VERSION ? [...baseKeys, "taskContext"] : baseKeys;
+  const hasTaskContext = schemaVersion !== LEGACY_EXPERIMENT_SCHEMA_VERSION;
+  const hasIndependentEvidence = schemaVersion === EXPERIMENT_SCHEMA_VERSION;
+  const pendingKeys = hasTaskContext ? [...baseKeys, "taskContext"] : baseKeys;
   const parseContext = (row: Record<string, unknown>): ExperimentTaskContext | null | undefined => {
-    if (schemaVersion === LEGACY_EXPERIMENT_SCHEMA_VERSION) return null;
+    if (!hasTaskContext) return null;
     const parsed = readTaskContext(row.taskContext);
     return parsed ? parsed.value : undefined;
   };
+  const parseIndependentEvidence = (row: Record<string, unknown>): ExperimentIndependentEvidence | null | undefined => {
+    if (!hasIndependentEvidence) return null;
+    const parsed = readIndependentEvidence(row.independentEvidence);
+    return parsed ? parsed.value : undefined;
+  };
   if (raw.status === "pending") {
-    const row = exactObject(raw, attemptKeys);
+    const row = exactObject(raw, pendingKeys);
     const phase = row && findPhase(row.phase);
     const method = row && findMethod(row.method);
     const confidence = row && findConfidence(row.confidenceBefore);
@@ -378,20 +439,25 @@ function readAttempt(raw: unknown, schemaVersion: StoredExperimentSchemaVersion)
         startedAt: row.startedAt, planRevision: row.planRevision, taskContext } : null;
   }
   if (raw.status !== "completed") return null;
-  const row = exactObject(raw, [...attemptKeys, "completedAt", "performanceEvidence", "errorCategories", "feedback", "reflection"]);
+  const completedKeys = [...pendingKeys, ...(hasIndependentEvidence ? ["independentEvidence"] : []),
+    "completedAt", "performanceEvidence", "errorCategories", "feedback", "reflection"];
+  const row = exactObject(raw, completedKeys);
   const phase = row && findPhase(row.phase);
   const method = row && findMethod(row.method);
   const confidence = row && findConfidence(row.confidenceBefore);
   const categories = row && readErrorCategories(row.errorCategories);
+  const independentEvidence = row ? parseIndependentEvidence(row) : undefined;
   const feedback = row && readFeedback(row.feedback);
   const taskContext = row ? parseContext(row) : undefined;
   if (!row || !isPlanId(row.id) || !phase || !method || confidence === null || taskContext === undefined
-    || !isTimestamp(row.startedAt) || !isPlanRevision(row.planRevision) || !isTimestamp(row.completedAt)
-    || row.completedAt < row.startedAt || !clean(row.performanceEvidence, EXPERIMENT_LIMITS.evidence)
-    || !categories || !feedback || !clean(row.reflection, EXPERIMENT_LIMITS.reflection)) return null;
+    || independentEvidence === undefined || !isTimestamp(row.startedAt) || !isPlanRevision(row.planRevision)
+    || !isTimestamp(row.completedAt) || row.completedAt < row.startedAt
+    || !clean(row.performanceEvidence, EXPERIMENT_LIMITS.evidence) || !categories || !feedback
+    || !clean(row.reflection, EXPERIMENT_LIMITS.reflection)) return null;
   return { id: row.id, status: "completed", phase, method, confidenceBefore: confidence,
     startedAt: row.startedAt, planRevision: row.planRevision, taskContext, completedAt: row.completedAt,
-    performanceEvidence: row.performanceEvidence, errorCategories: categories, feedback, reflection: row.reflection };
+    performanceEvidence: row.performanceEvidence, errorCategories: categories,
+    independentEvidence, feedback, reflection: row.reflection };
 }
 
 function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: string,
@@ -416,14 +482,12 @@ function readExperiment(raw: unknown, previousCreatedAt: string, updatedAt: stri
 
 export function readExperimentJournal(raw: unknown, planId: string): ExperimentJournal | null {
   const row = exactObject(raw, ["schemaVersion", "planId", "pathId", "nodeId", "unitTitle", "revision", "updatedAt", "experiments"]);
-  const rawSchemaVersion = row?.schemaVersion;
-  if (!row || (rawSchemaVersion !== EXPERIMENT_SCHEMA_VERSION
-      && rawSchemaVersion !== LEGACY_EXPERIMENT_SCHEMA_VERSION) || !isPlanId(planId) || row.planId !== planId
+  const schemaVersion = findStoredSchemaVersion(row?.schemaVersion);
+  if (!row || schemaVersion === null || !isPlanId(planId) || row.planId !== planId
     || !isLearningPathId(row.pathId) || !isLearningPathId(row.nodeId)
     || typeof row.unitTitle !== "string" || row.unitTitle.trim().length === 0 || row.unitTitle.length > 200
     || !isPlanRevision(row.revision) || !isTimestamp(row.updatedAt)
     || !Array.isArray(row.experiments) || row.experiments.length < 1 || row.experiments.length > MAX_EXPERIMENTS_PER_PLAN) return null;
-  const schemaVersion: StoredExperimentSchemaVersion = rawSchemaVersion;
   const experiments: Experiment[] = [];
   const experimentIds = new Set<string>();
   const attemptIds = new Set<string>();
@@ -491,6 +555,10 @@ export function compareExperimentSources(sources: readonly ExperimentRecordSourc
   const confidenceCounts = { before: emptyConfidenceCounts(), after: emptyConfidenceCounts() };
   const latest: Record<ExperimentPhase, { value: ConfidenceStop; startedAt: string; id: string } | null> = { before: null, after: null };
   const feedbackCounts = emptyProvenanceCounts();
+  const independentEvidence = {
+    before: { recorded: 0, notRecorded: 0 }, after: { recorded: 0, notRecorded: 0 },
+  };
+  const independentEvidenceItems: ExperimentIndependentEvidenceItem[] = [];
   let attemptsWithFeedback = 0;
   let attemptCount = 0;
 
@@ -525,6 +593,18 @@ export function compareExperimentSources(sources: readonly ExperimentRecordSourc
         counts[attempt.phase] += 1;
         categories.set(categoryKey, counts);
       }
+      if (attempt.independentEvidence) {
+        independentEvidence[attempt.phase].recorded += 1;
+        independentEvidenceItems.push({
+          attemptId: attempt.id, experimentId: source.experiment.id, phase: attempt.phase,
+          method: attempt.method, confidenceBefore: attempt.confidenceBefore,
+          provenance: attempt.independentEvidence.provenance,
+          attribution: attempt.independentEvidence.attribution,
+          observation: attempt.independentEvidence.observation, startedAt: attempt.startedAt,
+        });
+      } else {
+        independentEvidence[attempt.phase].notRecorded += 1;
+      }
       if (attempt.feedback.length > 0) attemptsWithFeedback += 1;
       for (const item of attempt.feedback) feedbackCounts[item.provenance] += 1;
     }
@@ -538,6 +618,10 @@ export function compareExperimentSources(sources: readonly ExperimentRecordSourc
     .map(([category, counts]) => ({ category, before: counts.before, after: counts.after }))
     .sort((left, right) => (right.before + right.after) - (left.before + left.after) || left.category.localeCompare(right.category));
   const categoriesTruncated = orderedCategories.length > EXPERIMENT_COMPARE_CATEGORY_LIMIT;
+  const orderedEvidence = independentEvidenceItems
+    .sort((left, right) => right.startedAt.localeCompare(left.startedAt)
+      || right.attemptId.localeCompare(left.attemptId) || right.experimentId.localeCompare(left.experimentId))
+    .slice(0, EXPERIMENT_COMPARE_EVIDENCE_LIMIT);
   return {
     comparison: {
       experimentCount: experimentIds.size,
@@ -549,6 +633,12 @@ export function compareExperimentSources(sources: readonly ExperimentRecordSourc
         after: confidenceSummary(confidenceCounts.after, latest.after),
       },
       feedback: { attemptsWithFeedback, counts: feedbackCounts },
+      independentEvidence: {
+        before: independentEvidence.before,
+        after: independentEvidence.after,
+        items: orderedEvidence,
+        itemsTruncated: independentEvidenceItems.length > EXPERIMENT_COMPARE_EVIDENCE_LIMIT,
+      },
     },
     facets: {
       units: orderedUnits,

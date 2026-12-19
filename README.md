@@ -308,75 +308,105 @@ is captured when you click **Start attempt**. Starting writes a **pending**
 attempt containing the phase, method, confidence, plan revision, start time,
 and a snapshot of the plan's objective and evidence requirements, taken from
 the authoritative saved plan. Later plan edits do not rewrite that snapshot.
-No performance evidence, error categories, feedback or reflection is accepted
-or stored at that point, and completion cannot change the confidence or task
-snapshot. This keeps pre-feedback confidence and the task context separate
-from later evidence.
+No learner performance evidence, independent evidence, error categories,
+feedback or reflection is accepted or stored at that point, and completion
+cannot change the confidence or task snapshot. This keeps pre-feedback
+confidence and the task context separate from later evidence.
 
 After trying the task, finish the pending attempt with:
 
 - your own account of what you actually did and observed as **performance
 evidence** (up to 1,200 characters). This is learner-reported and is not
 independently verified;
+- optional **independent performance evidence** transcribed by the learner from
+an external source: choose Human, Environment (such as a test runner) or
+Audience (AI is not accepted as an independent source), then enter a required
+source attribution (120 characters) and observation or result (1,200
+characters). This is separate from your own performance account and from AI
+feedback, and is recorded only after the pending confidence snapshot. The
+learner supplies the attribution and result; Ultrathinking does not verify the
+source, run any check, fetch anything or authenticate the observation. Leave
+**No independent evidence recorded** when none exists; absence is not treated as
+success or failure;
 - optional comma-separated **error categories** (up to six unique categories,
 80 characters each), used for before/after counts in comparisons;
 - optional **feedback** recorded once each for AI, Human, Environment and
 Audience provenance: source (120 characters) and feedback text (800
 characters). These are learner-recorded labels; AI feedback is never treated as
-performance evidence; and
+performance evidence or as an independent-evidence source; and
 - a required **learner reflection** (up to 1,000 characters) about whether the
 method seems to have helped.
 
 **Discard unfinished attempt** removes a pending attempt when you do not want to
 complete it. Reopening a pending or saved attempt shows the task-context
 snapshot captured when it started. A saved attempt also shows its confidence
-readout, learner performance evidence, error categories, feedback badges and
-reflection in host-controlled disclosures. The confidence readout is
-presentation only and never a mastery or grading verdict. No code-highlighting
-widget is called because this workflow has no dedicated code field and uses the
-host Markdown widget for prose.
+readout, any independent-evidence source badge, learner-recorded attribution
+and observation, learner performance evidence, error categories, feedback
+badges and reflection in host-controlled disclosures. Missing independent
+evidence is stated explicitly and is not a success or failure result. Legacy
+records without the field are never backfilled from the current plan. The
+confidence readout is presentation only and never a mastery or grading verdict.
+No code-highlighting widget is called because this workflow has no dedicated
+code field and uses the host Markdown widget for prose.
 
 **Compare experiments** shows simple counts of completed attempts across saved
 plans: attempt and phase counts, error categories before/after, confidence
 counts per stop and the latest rating per phase, and feedback provenance counts.
-A segmented control filters by practice method and selects filter by feedback
-provenance and target unit. The explanation popover documents that there is no
-average, composite score, significance test or universal winning method; the
-learner decides from counts, performance evidence and reflection. Pending
-attempts do not enter comparisons. The scan is bounded to 24 saved plans and
-reports truncation and corrupt, newer, unavailable or stale journals without
-rewriting them. A bounded error-category table is capped at 40 categories.
+For each phase it reports how many matching attempts recorded independent
+performance evidence and how many did not, then lists the latest bounded
+observations with their source, attribution, method, phase and pre-feedback
+confidence. The latest 24 recorded observations are shown; counts cover all
+matching attempts and truncation is reported. Absence is not a success or
+failure, and legacy attempts are never backfilled. A segmented control filters
+by practice method and selects filter by feedback provenance and target unit;
+the feedback provenance slice applies to feedback, not independent evidence.
+The explanation popover documents that there is no average, composite score,
+significance test or universal winning method; the learner decides from counts,
+performance evidence, independent evidence and reflection. Pending attempts do
+not enter comparisons. The scan is bounded to 24 saved plans and reports
+truncation and corrupt, newer, unavailable or stale journals without rewriting
+them. A bounded error-category table is capped at 40 categories.
 
 **Export this experiment (JSON)** prepares a read-only, deterministic snapshot
-(format version 2) of the selected experiment record, including each attempt's
-task-context snapshot, plus its comparison counts. It shows the filename and
-byte size and offers download or copy when the host window supports it; the
-read-only text box remains available otherwise. Existing records remain
-readable and exportable when Learning Path or its store is missing, deleted or
-unavailable. Creating experiments, starting/completing/discarding attempts and
-other new writes first re-read the saved plan revision and the referenced path
-and node in Learning Path. A deleted unit or path rejects the write as stale and
-an unreadable provider rejects it as unavailable; nothing is written. Plan and
-journal revisions reject concurrent changes as conflicts.
+(format version 3) of the selected experiment record, including each attempt's
+task-context snapshot, independent performance evidence and observation, plus
+its comparison counts. It shows the filename and byte size and offers download
+or copy when the host window supports it; the read-only text box remains
+available otherwise. Existing records remain readable and exportable when
+Learning Path or its store is missing, deleted or unavailable. Creating
+experiments, starting/completing/discarding attempts and other new writes first
+re-read the saved plan revision and the referenced path and node in Learning
+Path. A deleted unit or path rejects the write as stale and an unreadable
+provider rejects it as unavailable; nothing is written. Plan and journal
+revisions reject concurrent changes as conflicts.
 
 Records live atomically and versioned in `data/experiments/<planId>.json`
-(schema v2, 1 MiB maximum): up to 8 experiments per plan, 20 attempts per
+(schema v3, 1 MiB maximum): up to 8 experiments per plan, 20 attempts per
 experiment and 40 attempts per plan. Each experiment and attempt has a stable
-ID, timestamps, the plan revision context, the unit snapshot and, for schema-v2
-attempts, the task-context snapshot. Invalid and newer journals are left
-unchanged. Schema-v1 journals written by the earlier M7 implementation remain
-readable and exportable without rewriting; their attempts are shown as not
-having recorded task context and exported with `taskContext: null`, never
-filled in from the current plan. The next explicit write upgrades a legacy
-journal to schema v2 while preserving those `null` snapshots. M7 never writes
-Learning Path, native sessions, chats or progression and never calls a model or
-schedules background work. M6 direct-practice journals and M5 artifact feedback
+ID, timestamps, the plan revision context, the unit snapshot and, for schema-v3
+attempts, the task-context snapshot. Completed schema-v3 attempts also store
+`independentEvidence` (or `null` when the learner explicitly recorded none);
+pending attempts accept confidence and task context only, before any
+external-source observation exists. Invalid, malformed, tampered and newer
+journals are left unchanged. Schema-v1 and schema-v2 journals remain readable
+and exportable without rewriting: legacy completed attempts expose
+`independentEvidence: null`; v1 attempts also expose `taskContext: null`, while
+v2 attempts preserve recorded task context. Legacy pending attempts have no
+independent-evidence field. Nothing is fabricated from the current plan or
+from learner notes or feedback. The next explicit write upgrades a legacy
+journal to schema v3 while preserving those recorded values and `null`
+snapshots. Export format version 3 normalizes legacy completed attempts with
+`independentEvidence: null` (and v1 `taskContext: null`) rather than inventing
+values; pending attempts keep no independent-evidence field. M7 never writes
+Learning Path, native sessions, chats or progression and never calls a model,
+runs code, or schedules background work. M6 direct-practice journals and M5 artifact feedback
 remain separate, unchanged records; nothing is imported automatically or
-reinterpreted as experiment evidence. Unsaved completion fields stay in window
-memory while the plan view is mounted and are restored across resync. A resync
-received while a load or save is still in flight is queued and triggers one
-authoritative reload after that work settles, whether it succeeds or fails.
-Leaving the plan view or restarting the app clears unsaved input.
+reinterpreted as experiment evidence. Unsaved completion fields (including
+independent-evidence inputs) stay in window memory while the plan view is
+mounted and are restored across resync. A resync received while a load or save
+is still in flight is queued and triggers one authoritative reload after that
+work settles, whether it succeeds or fails. Leaving the plan view or
+restarting the app clears unsaved input.
 
 All confidence, segmented-control, select, badge, disclosure, popover, input,
 textarea and Markdown controls in this workflow are scoped to the per-mount

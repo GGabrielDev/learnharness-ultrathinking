@@ -5,17 +5,24 @@ import type {
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
 import {
   CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_LIMITS, EXPERIMENT_METHOD_LABELS, EXPERIMENT_OPERATION,
-  EXPERIMENT_PHASES, FEEDBACK_PROVENANCE_LABELS, MAX_ATTEMPTS_PER_EXPERIMENT, MAX_EXPERIMENTS_PER_PLAN,
-  experimentStatusText, parseErrorCategoryList, readExperimentRequest, summarizeExperiment,
+  EXPERIMENT_COMPARE_EVIDENCE_LIMIT, EXPERIMENT_PHASES, FEEDBACK_PROVENANCE_LABELS, INDEPENDENT_EVIDENCE_SOURCE_LABELS,
+  MAX_ATTEMPTS_PER_EXPERIMENT, MAX_EXPERIMENTS_PER_PLAN, experimentStatusText, parseErrorCategoryList,
+  readExperimentRequest, summarizeExperiment,
 } from "./experiments.ts";
 import type {
   CompletedExperimentAttempt, ConfidenceStop, Experiment, ExperimentFailure, ExperimentFeedback, ExperimentFilters,
-  ExperimentMethod, ExperimentPhase, ExperimentRequest, ExperimentResult, ExperimentTaskContext,
-  FeedbackProvenance, PendingExperimentAttempt,
+  ExperimentIndependentEvidence, ExperimentMethod, ExperimentPhase, ExperimentRequest, ExperimentResult,
+  ExperimentTaskContext, FeedbackProvenance, IndependentEvidenceSource, PendingExperimentAttempt,
 } from "./experiments.ts";
 import { PLAN_METHODS, PRACTICE_OPERATION, type PlanResult, type PracticePlan } from "./practice.ts";
 
 const PROVENANCES = Object.keys(FEEDBACK_PROVENANCE_LABELS) as FeedbackProvenance[];
+const INDEPENDENT_SOURCES = Object.keys(INDEPENDENT_EVIDENCE_SOURCE_LABELS) as IndependentEvidenceSource[];
+const INDEPENDENT_SOURCE_VALUES = new Set<string>(["none", ...INDEPENDENT_SOURCES]);
+const INDEPENDENT_SOURCE_OPTIONS = [
+  { value: "none", label: "No independent evidence recorded" },
+  ...INDEPENDENT_SOURCES.map((source) => ({ value: source, label: INDEPENDENT_EVIDENCE_SOURCE_LABELS[source] })),
+];
 const METHODS = [...PLAN_METHODS];
 type ListState = Extract<ExperimentResult, { status: "list" }>;
 type ExperimentResultState = Extract<ExperimentResult, { status: "experiment" }>;
@@ -25,6 +32,7 @@ type TextareaHandle = PluginFocusableWidgetHandle<PluginTextareaProps>;
 type InputHandle = PluginFocusableWidgetHandle<PluginInputProps>;
 type SelectHandle = PluginFocusableWidgetHandle<PluginSelectProps>;
 type FieldHandle = InputHandle | TextareaHandle;
+type IndependentEvidenceDraftSource = IndependentEvidenceSource | "none";
 
 interface FeedbackDraft {
   attribution: string;
@@ -33,6 +41,9 @@ interface FeedbackDraft {
 interface CompletionDraft {
   evidence: string;
   errorText: string;
+  independentSource: IndependentEvidenceDraftSource;
+  independentAttribution: string;
+  independentObservation: string;
   reflection: string;
   feedback: Record<FeedbackProvenance, FeedbackDraft>;
 }
@@ -70,8 +81,8 @@ function clippedLabel(value: string, limit: number): string {
 }
 function newCompletionDraft(): CompletionDraft {
   return {
-    evidence: "", errorText: "", reflection: "",
-    feedback: { ai: { attribution: "", text: "" }, human: { attribution: "", text: "" },
+    evidence: "", errorText: "", independentSource: "none", independentAttribution: "", independentObservation: "",
+    reflection: "", feedback: { ai: { attribution: "", text: "" }, human: { attribution: "", text: "" },
       environment: { attribution: "", text: "" }, audience: { attribution: "", text: "" } },
   };
 }
@@ -88,6 +99,23 @@ function completionIssue(draft: CompletionDraft): string | null {
   if (parseErrorCategoryList(draft.errorText) === null) {
     return `Use up to ${EXPERIMENT_LIMITS.errorCategories} unique comma-separated error categories (${EXPERIMENT_LIMITS.errorCategory} characters each).`;
   }
+  const independentAttribution = draft.independentAttribution.trim();
+  const independentObservation = draft.independentObservation.trim();
+  if (draft.independentSource === "none") {
+    if (independentAttribution || independentObservation) {
+      return "Choose Human, Environment or Audience for independent evidence, or clear its attribution and observation.";
+    }
+  } else {
+    if (!independentAttribution || !independentObservation) {
+      return "Independent evidence needs both a source attribution and an observation or result, or choose No independent evidence recorded.";
+    }
+    if (independentAttribution.length > EXPERIMENT_LIMITS.independentAttribution || /\r|\n/.test(independentAttribution)) {
+      return `Keep the independent evidence source attribution within ${EXPERIMENT_LIMITS.independentAttribution} single-line characters.`;
+    }
+    if (independentObservation.length > EXPERIMENT_LIMITS.independentObservation) {
+      return `Keep the independent evidence observation within ${EXPERIMENT_LIMITS.independentObservation} characters.`;
+    }
+  }
   for (const provenance of PROVENANCES) {
     const { attribution, text } = draft.feedback[provenance];
     const source = attribution.trim();
@@ -101,10 +129,16 @@ function completionIssue(draft: CompletionDraft): string | null {
   return null;
 }
 function completionFields(draft: CompletionDraft): {
-  performanceEvidence: string; errorCategories: string[]; feedback: ExperimentFeedback[]; reflection: string;
+  performanceEvidence: string; errorCategories: string[]; independentEvidence: ExperimentIndependentEvidence | null;
+  feedback: ExperimentFeedback[]; reflection: string;
 } | null {
   const categories = parseErrorCategoryList(draft.errorText);
   if (!categories) return null;
+  const independentEvidence: ExperimentIndependentEvidence | null = draft.independentSource === "none" ? null : {
+    provenance: draft.independentSource,
+    attribution: draft.independentAttribution.trim(),
+    observation: draft.independentObservation.trim(),
+  };
   const feedback: ExperimentFeedback[] = [];
   for (const provenance of PROVENANCES) {
     const { attribution, text } = draft.feedback[provenance];
@@ -113,7 +147,10 @@ function completionFields(draft: CompletionDraft): {
     if (!source && !body) continue;
     feedback.push({ provenance, attribution: source, text: body });
   }
-  return { performanceEvidence: draft.evidence.trim(), errorCategories: categories, feedback, reflection: draft.reflection.trim() };
+  return {
+    performanceEvidence: draft.evidence.trim(), errorCategories: categories, independentEvidence,
+    feedback, reflection: draft.reflection.trim(),
+  };
 }
 function resultFailure(result: ExperimentResult): ExperimentFailure {
   return result.status === "list" || result.status === "experiment" || result.status === "comparison" || result.status === "export"
@@ -184,6 +221,7 @@ export function mountExperiments(
   let actionBusy = false;
   let refreshQueued = false;
   let fieldHandles: FieldHandle[] = [];
+  let completionSelects: SelectHandle[] = [];
   let exportBusy = false;
   let loadGeneration = 0;
   let detailGeneration = 0;
@@ -711,6 +749,7 @@ export function mountExperiments(
     detailScope = createHostUi(ctx.ui, signal);
     detailBody.replaceChildren();
     fieldHandles = [];
+    completionSelects = [];
     refreshStart = () => {};
     refreshComplete = () => {};
     detailBody.append(el("h5", "Selected experiment"));
@@ -905,6 +944,49 @@ export function mountExperiments(
       setValue: (next) => { form.errorText = next; },
     });
 
+    const independentSection = el("section");
+    independentSection.className = "ultrathinking-experiment-independent-evidence";
+    independentSection.setAttribute("aria-label", "Independent performance evidence");
+    host.append(independentSection);
+    independentSection.append(el("h6", "Independent performance evidence (optional)"));
+    const independentBadgeHost = el("div");
+    independentSection.append(independentBadgeHost);
+    scope.badge(independentBadgeHost, { text: "External source · learner-transcribed · unverified" });
+    independentSection.append(
+      el("p", "Record an optional observation or result from a human, an environment (for example a test runner), or an audience. This is separate from your own performance account and AI feedback. Ultrathinking does not verify it."),
+      el("p", "Choose No independent evidence recorded when none exists; absence is not a success or failure. Legacy records are never backfilled."),
+    );
+    const independentSourceHost = el("div");
+    independentSection.append(el("p", "Independent evidence source"), independentSourceHost);
+    let independentSourceHandle!: SelectHandle;
+    independentSourceHandle = scope.select(independentSourceHost, {
+      label: "Independent evidence source", value: form.independentSource,
+      options: INDEPENDENT_SOURCE_OPTIONS, disabled: mutationsBlocked(),
+      onChange(next) {
+        if (!live()) return;
+        if (mutationsBlocked() || !INDEPENDENT_SOURCE_VALUES.has(next)) {
+          independentSourceHandle.update({ value: form.independentSource, disabled: mutationsBlocked() });
+          return;
+        }
+        form.independentSource = next as IndependentEvidenceDraftSource;
+        independentSourceHandle.update({ value: form.independentSource });
+        refreshComplete();
+      },
+    });
+    completionSelects.push(independentSourceHandle);
+    independentSection.append(el("p", `Source attribution (${EXPERIMENT_LIMITS.independentAttribution} characters max) — who or what supplied this observation. Learner-recorded; not verified by Ultrathinking.`));
+    completionInput({
+      scope, parent: independentSection, label: "Independent evidence source attribution",
+      getValue: () => form.independentAttribution, max: EXPERIMENT_LIMITS.independentAttribution,
+      setValue: (next) => { form.independentAttribution = next; },
+    });
+    independentSection.append(el("p", `Observation or result (${EXPERIMENT_LIMITS.independentObservation} characters max) — transcribe what the external source reported.`));
+    completionTextArea({
+      scope, parent: independentSection, label: "Independent evidence observation or result",
+      getValue: () => form.independentObservation, max: EXPERIMENT_LIMITS.independentObservation,
+      setValue: (next) => { form.independentObservation = next; },
+    });
+
     let feedbackDisclosure!: PluginWidgetHandle<PluginDisclosureProps>;
     feedbackDisclosure = scope.disclosure(host, {
       label: "Feedback by provenance (optional)",
@@ -971,6 +1053,7 @@ export function mountExperiments(
       const issue = completionIssue(form);
       hint.textContent = issue ?? "Ready to save this completed attempt.";
       for (const handle of fieldHandles) handle.update({ disabled: locked });
+      for (const handle of completionSelects) handle.update({ disabled: locked });
       feedbackDisclosure.update({ disabled: locked });
       completeButton.update({ disabled: locked || issue !== null });
       discardButton.update({ disabled: locked });
@@ -1001,7 +1084,26 @@ export function mountExperiments(
           label: `Stored pre-feedback confidence for ${EXPERIMENT_PHASES[attempt.phase]} attempt`, value: attempt.confidenceBefore,
         });
         body.append(el("p", "Self-reported six-stop rating; never a grade or mastery verdict."),
-          el("h6", "Performance evidence (learner-reported, not independently verified)"));
+          el("h6", "Independent performance evidence (external source, learner-transcribed)"));
+        if (attempt.independentEvidence) {
+          const independent = attempt.independentEvidence;
+          const independentBadges = el("div");
+          body.append(independentBadges);
+          scope.badge(independentBadges, {
+            text: `${INDEPENDENT_EVIDENCE_SOURCE_LABELS[independent.provenance]} source · learner-recorded · unverified`,
+          });
+          body.append(
+            el("p", "Separate from learner performance evidence and AI feedback. Ultrathinking did not verify the source attribution or result."),
+            el("p", `Source attribution (learner-recorded): ${independent.attribution}`),
+            el("p", "Observation or result (learner-transcribed, unverified):"),
+          );
+          const observationHost = el("div");
+          body.append(observationHost);
+          scope.markdown(observationHost, { text: independent.observation });
+        } else {
+          body.append(el("p", "No independent performance evidence was recorded for this attempt. Absence is not a success or failure; legacy records are never backfilled."));
+        }
+        body.append(el("h6", "Performance evidence (learner-reported, not independently verified)"));
         const evidenceHost = el("div");
         body.append(evidenceHost);
         scope.markdown(evidenceHost, { text: attempt.performanceEvidence });
@@ -1067,6 +1169,8 @@ export function mountExperiments(
               "The unit filter keeps attempts whose experiment targets that unit. The plan scan is bounded, so truncation is reported.",
               "Confidence is the self-reported six-stop rating captured before evidence or feedback (0, 30, 50, 70, 90, 100). We show the latest rating and counts per stop; no average or score is calculated.",
               "Error categories are counted per attempt separately for before and after phases. Categories are matched ignoring letter case.",
+              "Independent performance evidence is an optional external-source observation or result (human, environment or audience) transcribed by the learner after confidence capture. It is not AI feedback and is not verified by Ultrathinking; absence is not a success or failure, and legacy records are never backfilled.",
+              "The provenance filter applies to recorded feedback, not independent evidence. Independent evidence is shown for the same matching attempts.",
               "Performance evidence is the learner's account and is not independently verified. Feedback provenance is learner-recorded; AI feedback is not independent performance evidence.",
               "Use the counts and your reflection to decide whether a method helped. Ultrathinking does not declare a universal winner or mastery.",
             ]) list.append(el("li", line));
@@ -1193,6 +1297,47 @@ export function mountExperiments(
         });
       } else card.append(el("p", "No pre-feedback confidence recorded in matching attempts."));
       card.append(el("p", `Rating counts: ${confidence.counts.map((entry) => `${entry.value}× ${entry.attempts}`).join(" · ")}`));
+      const external = data.independentEvidence[phase];
+      card.append(el("p", `Independent performance evidence: ${external.recorded} recorded · ${external.notRecorded} not recorded (learner-transcribed, unverified; absence is not success or failure; legacy records are never backfilled).`));
+    }
+    comparisonHost.append(el("h6", "Independent performance evidence alongside confidence"));
+    comparisonHost.append(el("p", "Optional external-source observations or results (human, environment or audience), transcribed by the learner after confidence capture. These are not AI feedback, are not verified by Ultrathinking, and absence is not a success or failure. No performance score is calculated."));
+    if (!data.independentEvidence.items.length) {
+      comparisonHost.append(el("p", data.attemptCount === 0
+        ? "No completed attempts match these filters."
+        : "No independent performance evidence recorded in matching attempts. Legacy records are never backfilled."));
+    } else {
+      const evidenceList = el("div");
+      comparisonHost.append(evidenceList);
+      for (const item of data.independentEvidence.items) {
+        let evidenceDisclosure!: PluginWidgetHandle<PluginDisclosureProps>;
+        evidenceDisclosure = scope.disclosure(evidenceList, {
+          label: `${EXPERIMENT_PHASES[item.phase]} · ${EXPERIMENT_METHOD_LABELS[item.method]} · confidence ${item.confidenceBefore}% · ${INDEPENDENT_EVIDENCE_SOURCE_LABELS[item.provenance]} source`,
+          expanded: false,
+          onChange(expanded) { if (live()) evidenceDisclosure.update({ expanded }); },
+          content(body, childSignal) {
+            const childScope = createHostUi(ctx.ui, childSignal);
+            const badgeHost = el("div");
+            body.append(badgeHost);
+            childScope.badge(badgeHost, {
+              text: `${INDEPENDENT_EVIDENCE_SOURCE_LABELS[item.provenance]} source · learner-recorded · unverified`,
+            });
+            body.append(
+              el("p", `Experiment ${item.experimentId} · attempt ${item.attemptId} · started ${item.startedAt.slice(0, 19).replace("T", " ")} UTC`),
+              el("p", `Pre-feedback confidence: ${item.confidenceBefore}% (self-reported; captured before evidence or feedback).`),
+              el("p", `Source attribution (learner-recorded): ${item.attribution}`),
+              el("p", "Observation or result (learner-transcribed, unverified):"),
+            );
+            const observationHost = el("div");
+            body.append(observationHost);
+            childScope.markdown(observationHost, { text: item.observation });
+            return () => childScope.dispose();
+          },
+        });
+      }
+    }
+    if (data.independentEvidence.itemsTruncated) {
+      comparisonHost.append(el("p", `Only the latest ${EXPERIMENT_COMPARE_EVIDENCE_LIMIT} recorded independent-evidence observations are shown; recorded counts cover all matching attempts. Narrow the filters to inspect more.`));
     }
     comparisonHost.append(el("h6", "Error categories (matching attempts mentioning each)"));
     if (!data.errorCategories.length) comparisonHost.append(el("p", "No error categories recorded in matching attempts."));

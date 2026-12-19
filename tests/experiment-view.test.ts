@@ -7,8 +7,8 @@ import {
   readExperimentRequest, summarizeExperiment,
 } from "../src/experiments.ts";
 import type {
-  CompletedExperimentAttempt, Experiment, ExperimentFeedback, ExperimentRecordSource, ExperimentRequest,
-  ExperimentResult, ExperimentTaskContext,
+  CompletedExperimentAttempt, Experiment, ExperimentFeedback, ExperimentIndependentEvidence, ExperimentRecordSource,
+  ExperimentRequest, ExperimentResult, ExperimentTaskContext,
 } from "../src/experiments.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
@@ -37,13 +37,14 @@ function completed(
   confidenceBefore: 0 | 30 | 50 | 70 | 90 | 100, startedAt: string, completedAt: string,
   options: {
     errors?: string[]; feedback?: ExperimentFeedback[]; evidence?: string; reflection?: string;
-    taskContext?: ExperimentTaskContext | null;
+    taskContext?: ExperimentTaskContext | null; independentEvidence?: ExperimentIndependentEvidence | null;
   } = {},
 ): CompletedExperimentAttempt {
   return {
     id, status: "completed", phase, method, confidenceBefore, startedAt, completedAt, planRevision: plan.revision,
     taskContext: options.taskContext === undefined ? planTaskContext : options.taskContext,
     performanceEvidence: options.evidence ?? "Learner checked a set of problems.", errorCategories: options.errors ?? [],
+    independentEvidence: options.independentEvidence === undefined ? null : options.independentEvidence,
     feedback: options.feedback ?? [], reflection: options.reflection ?? "Reflection on the attempt.",
   };
 }
@@ -69,11 +70,13 @@ function seededSources(): { experiments: Experiment[]; revision: number; extraSo
           { provenance: "environment", attribution: "Answer key", text: "One mismatch." },
         ],
         evidence: "Follow-up checked set.", reflection: "After reflection.",
+        independentEvidence: { provenance: "human", attribution: "Peer observer", observation: "Solved the follow-up unaided." },
       }),
       completed(aid(1), "before", "retrieval", 50, ts(1), ts(2), {
         errors: ["Step missed"],
         feedback: [{ provenance: "human", attribution: "Peer", text: "Check the second line." }],
         evidence: "Baseline checked set.", reflection: "Baseline reflection.",
+        independentEvidence: { provenance: "environment", attribution: "Answer key", observation: "Three of six matched." },
       }),
     ],
   };
@@ -218,6 +221,7 @@ function setupMock(options: MockOptions = {}) {
           confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt,
           planRevision: attempt.planRevision, taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
           completedAt: nextTimestamp(), performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
+          independentEvidence: request.independentEvidence ? { ...request.independentEvidence } : null,
           feedback: request.feedback, reflection: request.reflection,
         };
         experiments[experimentIndex] = {
@@ -351,6 +355,16 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   typeInto(host, section, "Error categories", "Step missed, Sign error");
   typeInto(host, section, "Learner reflection", "I still miss the same step when I skip the check.");
   assert.equal(findButton(section, "Save completed attempt")?.disabled, false);
+  assert.deepEqual([...field<HTMLSelectElement>(section, "Independent evidence source").options].map((option) => option.value),
+    ["none", "human", "environment", "audience"], "AI feedback is never selectable as independent performance evidence");
+  typeInto(host, section, "Independent evidence source attribution", "Synthetic answer key");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, true,
+    "independent evidence needs a selected external source, not an attribution alone");
+  changeSelect(host, section, "Independent evidence source", "environment");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, true,
+    "independent evidence needs an observation or result");
+  typeInto(host, section, "Independent evidence observation or result", "Four of six answers matched.");
+  assert.equal(findButton(section, "Save completed attempt")?.disabled, false);
   requireButton(section, "Feedback by provenance (optional)").click();
   await flush();
   assert.match(section.textContent ?? "", /AI feedback · learner-recorded · not performance evidence/);
@@ -368,10 +382,13 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   const complete = mock.experimentCalls.find(({ kind }) => kind === "complete");
   assert.ok(complete?.kind === "complete");
   assert.deepEqual(Object.keys(complete).sort(), [
-    "attemptId", "errorCategories", "experimentId", "feedback", "kind", "performanceEvidence", "planId", "planRevision", "reflection", "revision",
+    "attemptId", "errorCategories", "experimentId", "feedback", "independentEvidence", "kind", "performanceEvidence", "planId", "planRevision", "reflection", "revision",
   ].sort());
   assert.equal(complete.performanceEvidence, "Checked six answers against the answer key; four matched.");
   assert.deepEqual(complete.errorCategories, ["Step missed", "Sign error"]);
+  assert.deepEqual(complete.independentEvidence, {
+    provenance: "environment", attribution: "Synthetic answer key", observation: "Four of six answers matched.",
+  }, "the independent evidence travels separately from learner narrative and feedback");
   assert.equal(complete.reflection, "I still miss the same step when I skip the check.");
   assert.deepEqual(complete.feedback, [
     { provenance: "ai", attribution: "AI critique note", text: "Show the intermediate step." },
@@ -388,6 +405,9 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.match(section.textContent ?? "", /Human feedback · learner-recorded/);
   assert.match(section.textContent ?? "", /Step missed/);
   assert.match(section.textContent ?? "", /Checked six answers against the answer key/);
+  assert.match(section.textContent ?? "", /Environment source · learner-recorded · unverified/);
+  assert.match(section.textContent ?? "", /Source attribution \(learner-recorded\): Synthetic answer key/);
+  assert.match(section.textContent ?? "", /Four of six answers matched\./);
   assert.equal(observeReadout(section, "Stored pre-feedback confidence for Before intervention attempt").textContent, "70%");
   assert.match(section.textContent ?? "", /Task context at attempt start/);
   assert.match(section.textContent ?? "", /Objective at attempt start:/);
@@ -418,15 +438,29 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.equal(secondBegin.confidence, 90);
   typeInto(host, section, "Performance evidence (learner-reported)", "Solved five new problems unaided.");
   typeInto(host, section, "Learner reflection", "A different method seemed to help on new problems.");
+  changeSelect(host, section, "Independent evidence source", "human");
+  typeInto(host, section, "Independent evidence source attribution", "Study partner");
+  typeInto(host, section, "Independent evidence observation or result", "Solved five problems unaided.");
   requireButton(section, "Save completed attempt").click();
   await flush();
   const secondComplete = mock.experimentCalls.filter(({ kind }) => kind === "complete")[1];
   assert.ok(secondComplete?.kind === "complete");
   assert.deepEqual(secondComplete.errorCategories, []);
   assert.deepEqual(secondComplete.feedback, []);
+  assert.deepEqual(secondComplete.independentEvidence, {
+    provenance: "human", attribution: "Study partner", observation: "Solved five problems unaided.",
+  });
   assert.match(section.textContent ?? "", /Attempt history \(2 completed\)/);
   assert.equal(observeReadout(section, "Latest pre-feedback confidence for After intervention attempts").textContent, "90%");
   assert.match(section.textContent ?? "", /Matching completed attempts: 2 across 1 experiment\(s\)/);
+  assert.match(section.textContent ?? "", /Independent performance evidence alongside confidence/);
+  assert.equal((section.textContent ?? "").match(/Independent performance evidence: 1 recorded · 0 not recorded/g)?.length, 2);
+  const afterEvidenceToggle = requireButton(section, "After intervention · Drill · confidence 90% · Human source");
+  afterEvidenceToggle.click();
+  await flush();
+  assert.match(section.textContent ?? "", /Human source · learner-recorded · unverified/);
+  assert.match(section.textContent ?? "", /Source attribution \(learner-recorded\): Study partner/);
+  assert.match(section.textContent ?? "", /Solved five problems unaided\./);
 
   changeSelect(host, section, "Attempt phase", "before");
   changeSelect(host, section, "Confidence before checking feedback", "30");
@@ -449,15 +483,33 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.equal(exportArea.readOnly, true);
   const exported = JSON.parse(exportArea.value) as {
     format: string; formatVersion: number; source: { recordSchemaVersion: number };
-    experiment: Experiment; comparison: { attemptCount: number };
+    experiment: Experiment; comparison: {
+      attemptCount: number;
+      independentEvidence: {
+        before: { recorded: number; notRecorded: number };
+        after: { recorded: number; notRecorded: number };
+        items: { provenance: string; observation: string }[];
+        itemsTruncated: boolean;
+      };
+    };
   };
   assert.equal(exported.format, "ultrathinking.experiment-export");
-  assert.equal(exported.formatVersion, 2);
-  assert.equal(exported.source.recordSchemaVersion, 2);
+  assert.equal(exported.formatVersion, 3);
+  assert.equal(exported.source.recordSchemaVersion, 3);
   assert.equal(exported.experiment.question, "Does retrieval reduce missed steps?");
   assert.deepEqual(exported.experiment.attempts.map(({ taskContext }) => taskContext),
     [planTaskContext, planTaskContext]);
+  assert.deepEqual(exported.experiment.attempts.map((attempt) =>
+    attempt.status === "completed" ? attempt.independentEvidence : undefined), [
+    { provenance: "human", attribution: "Study partner", observation: "Solved five problems unaided." },
+    { provenance: "environment", attribution: "Synthetic answer key", observation: "Four of six answers matched." },
+  ]);
   assert.equal(exported.comparison.attemptCount, 2);
+  assert.deepEqual(exported.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(exported.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(exported.comparison.independentEvidence.items.length, 2);
+  assert.equal(exported.comparison.independentEvidence.items[0]?.provenance, "human");
+  assert.equal(exported.comparison.independentEvidence.itemsTruncated, false);
   assert.match(section.textContent ?? "", /File: ultrathinking-experiment-.*\.json/);
 
   // Metric explanation popover, then unmount must dispose every host widget/popover and subscription.
@@ -494,6 +546,12 @@ test("comparison filters slice by method, provenance and unit; late async result
   assert.equal(observeReadout(container, "Latest pre-feedback confidence for Before intervention attempts").textContent, "30%");
   assert.equal(observeReadout(container, "Latest pre-feedback confidence for After intervention attempts").textContent, "70%");
   assert.match(container.textContent ?? "", /Performance evidence is recorded separately/);
+  assert.equal((container.textContent ?? "").match(/Independent performance evidence: 1 recorded · 1 not recorded/g)?.length, 2);
+  requireButton(container, "After intervention · Drill · confidence 90% · Human source").click();
+  await flush();
+  assert.match(container.textContent ?? "", /Human source · learner-recorded · unverified/);
+  assert.match(container.textContent ?? "", /Source attribution \(learner-recorded\): Peer observer/);
+  assert.match(container.textContent ?? "", /Solved the follow-up unaided\./);
 
   changeSelect(host, container, "Comparison practice method filter", "drill");
   await flush();
@@ -502,6 +560,8 @@ test("comparison filters slice by method, provenance and unit; late async result
   assert.deepEqual(byMethod.filters, { ...EMPTY_EXPERIMENT_FILTERS, method: "drill" });
   assert.match(container.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
   assert.match(container.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+  assert.match(container.textContent ?? "", /Independent performance evidence: 1 recorded · 0 not recorded/);
+  assert.match(container.textContent ?? "", /Independent performance evidence: 0 recorded · 0 not recorded/);
   assert.equal(observeReadout(container, "Latest pre-feedback confidence for After intervention attempts").textContent, "90%");
   assert.equal(findButton(container, "Latest pre-feedback confidence for Before intervention attempts"), undefined);
 
@@ -523,6 +583,8 @@ test("comparison filters slice by method, provenance and unit; late async result
   assert.deepEqual(byUnit.filters, { ...EMPTY_EXPERIMENT_FILTERS, unit: otherUnit });
   assert.match(container.textContent ?? "", /Matching completed attempts: 2 across 1 experiment\(s\)/);
   assert.match(container.textContent ?? "", /Other unit/);
+  assert.equal((container.textContent ?? "").match(/Independent performance evidence: 0 recorded · 1 not recorded/g)?.length, 2);
+  assert.match(container.textContent ?? "", /No independent performance evidence recorded in matching attempts\. Legacy records are never backfilled\./);
 
   // Delayed drill result must be ignored after a newer direct_practice filter request settles first.
   changeSelect(host, container, "Comparison target unit filter", "all");
@@ -565,12 +627,18 @@ test("resync retains an unsaved completion draft, rejected saves keep it, and a 
   assert.equal(observeReadout(container, "Pre-feedback confidence for pending Before intervention attempt").textContent, "50%");
   typeInto(host, container, "Performance evidence (learner-reported)", "Draft evidence survives resync.");
   typeInto(host, container, "Learner reflection", "Draft reflection survives resync.");
+  changeSelect(host, container, "Independent evidence source", "audience");
+  typeInto(host, container, "Independent evidence source attribution", "Draft observer");
+  typeInto(host, container, "Independent evidence observation or result", "Draft external result.");
   const callsBeforeResync = mock.experimentCalls.length;
   host.resync();
   await flush();
   assert.ok(mock.experimentCalls.length > callsBeforeResync, "resync reloads authoritative state");
   assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value, "Draft evidence survives resync.");
   assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").value, "Draft reflection survives resync.");
+  assert.equal(field<HTMLSelectElement>(container, "Independent evidence source").value, "audience");
+  assert.equal(field<HTMLInputElement>(container, "Independent evidence source attribution").value, "Draft observer");
+  assert.equal(field<HTMLTextAreaElement>(container, "Independent evidence observation or result").value, "Draft external result.");
   assert.equal(mock.experimentCalls.some(({ kind }) => kind === "begin" || kind === "complete"), false);
 
   mock.failNext("complete", { status: "provider_unavailable" });
@@ -760,6 +828,7 @@ test("legacy attempts without task context are explicit and not backfilled from 
   await flush();
   assert.match(container.textContent ?? "", /Task context was not recorded for this legacy attempt/);
   assert.match(container.textContent ?? "", /current practice plan is not substituted/);
+  assert.match(container.textContent ?? "", /No independent performance evidence was recorded for this attempt\. Absence is not a success or failure; legacy records are never backfilled\./);
   assert.doesNotMatch(container.textContent ?? "", /Compare practice methods/);
   assert.doesNotMatch(container.textContent ?? "", /Try checked problems/);
   assert.match(container.textContent ?? "", /Legacy evidence/);
@@ -968,6 +1037,9 @@ test("reload blocks completion and discard fields through both phases without lo
   await flush();
   typeInto(host, container, "Performance evidence (learner-reported)", "Draft evidence during a reload.");
   typeInto(host, container, "Learner reflection", "Draft reflection during a reload.");
+  changeSelect(host, container, "Independent evidence source", "human");
+  typeInto(host, container, "Independent evidence source attribution", "Draft observer");
+  typeInto(host, container, "Independent evidence observation or result", "Draft external result.");
   const completeButton = requireButton(container, "Save completed attempt");
   const discardButton = requireButton(container, "Discard unfinished attempt");
   assert.equal(completeButton.disabled, false);
@@ -980,6 +1052,9 @@ test("reload blocks completion and discard fields through both phases without lo
   assert.equal(discardButton.disabled, true, "discarding is disabled while the list reload is in flight");
   assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").disabled, true);
   assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").disabled, true);
+  assert.equal(field<HTMLSelectElement>(container, "Independent evidence source").disabled, true);
+  assert.equal(field<HTMLInputElement>(container, "Independent evidence source attribution").disabled, true);
+  assert.equal(field<HTMLTextAreaElement>(container, "Independent evidence observation or result").disabled, true);
   completeButton.click();
   discardButton.click();
   await tick();
@@ -1000,18 +1075,71 @@ test("reload blocks completion and discard fields through both phases without lo
   await flush();
   assert.equal(field<HTMLTextAreaElement>(container, "Performance evidence (learner-reported)").value, "Draft evidence during a reload.");
   assert.equal(field<HTMLTextAreaElement>(container, "Learner reflection").value, "Draft reflection during a reload.");
+  assert.deepEqual(
+    [field<HTMLSelectElement>(container, "Independent evidence source").value,
+      field<HTMLInputElement>(container, "Independent evidence source attribution").value,
+      field<HTMLTextAreaElement>(container, "Independent evidence observation or result").value],
+    ["human", "Draft observer", "Draft external result."]);
   const readyComplete = requireButton(container, "Save completed attempt");
   assert.equal(readyComplete.disabled, false);
   assert.equal(requireButton(container, "Discard unfinished attempt").disabled, false);
   readyComplete.click();
   await flush();
-  assert.equal(mock.experimentCalls.filter(({ kind }) => kind === "complete").length, 1);
+  const completedCalls = mock.experimentCalls.filter(({ kind }) => kind === "complete");
+  assert.equal(completedCalls.length, 1);
+  const completedCall = completedCalls[0];
+  assert.ok(completedCall?.kind === "complete");
+  assert.deepEqual(completedCall.independentEvidence, {
+    provenance: "human", attribution: "Draft observer", observation: "Draft external result.",
+  });
   assert.match(container.textContent ?? "", /Attempt history \(1 completed\)/);
   assert.doesNotMatch(container.textContent ?? "", /Finish pending attempt/);
 
   controller.abort();
   unmount();
   await flush();
+  assert.equal(host.resyncSubscriptions(), 0);
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
+test("comparison shows bounded independent-evidence observations with full before/after counts", async () => {
+  const manyAttempts = Array.from({ length: 25 }, (_, index) => completed(
+    aid(index + 1), index % 2 ? "after" : "before", "drill", 50, ts(index + 1), ts(index + 2), {
+      independentEvidence: {
+        provenance: index % 3 === 0 ? "human" : index % 3 === 1 ? "environment" : "audience",
+        attribution: `Observer ${index + 1}`, observation: `Observation ${index + 1}`,
+      },
+    },
+  ));
+  const seed = seededSources();
+  seed.experiments = [{ id: eid(50), question: "Bounded observations", createdAt: ts(0), attempts: manyAttempts }];
+  seed.extraSources = [];
+  seed.revision = 1;
+  const mock = setupMock({ seed });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  assert.equal((container.textContent ?? "").match(/Independent performance evidence: 13 recorded · 0 not recorded/g)?.length, 1);
+  assert.equal((container.textContent ?? "").match(/Independent performance evidence: 12 recorded · 0 not recorded/g)?.length, 1);
+  const evidenceButtons = buttons(container).filter((button) =>
+    /· confidence 50% · (Human|Environment|Audience) source$/.test(button.textContent ?? ""));
+  assert.equal(evidenceButtons.length, 24, "only the latest 24 observations are mounted");
+  assert.match(container.textContent ?? "", /Only the latest 24 recorded independent-evidence observations are shown; recorded counts cover all matching attempts\./);
+  const firstEvidence = evidenceButtons[0];
+  assert.ok(firstEvidence);
+  assert.match(firstEvidence.textContent ?? "", /Human source$/);
+  firstEvidence.click();
+  await flush();
+  assert.match(container.textContent ?? "", /Source attribution \(learner-recorded\): Observer 25/);
+  assert.match(container.textContent ?? "", /Observation 25/);
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(container.textContent, "");
   assert.equal(host.resyncSubscriptions(), 0);
   assert.ok(host.ui.calls.every(({ disposed }) => disposed));
 });

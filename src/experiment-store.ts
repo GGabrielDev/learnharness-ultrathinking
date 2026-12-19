@@ -116,7 +116,9 @@ export function openExperimentStore(dataDirectory: string) {
       confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt, planRevision: attempt.planRevision,
       taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
       completedAt: updatedAt, performanceEvidence: request.performanceEvidence,
-      errorCategories: [...request.errorCategories], feedback: [...request.feedback], reflection: request.reflection,
+      errorCategories: [...request.errorCategories],
+      independentEvidence: request.independentEvidence ? { ...request.independentEvidence } : null,
+      feedback: [...request.feedback], reflection: request.reflection,
     };
     const experiment: Experiment = {
       ...found, attempts: found.attempts.map((entry, index) => index === attemptIndex ? completed : entry),

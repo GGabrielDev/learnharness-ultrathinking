@@ -7,12 +7,13 @@ import type { TestContext } from "node:test";
 import type { PluginBackendContext } from "learnharness-plugin-api";
 import { activate } from "../src/backend.ts";
 import {
-  CONFIDENCE_STOPS, EXPERIMENT_EXPORT_VERSION, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION,
-  LEGACY_EXPERIMENT_SCHEMA_VERSION, MAX_EXPERIMENTS_PER_PLAN, MAX_EXPERIMENT_EXPORT_BYTES,
-  EMPTY_EXPERIMENT_FILTERS, parseErrorCategoryList, readExperimentRequest,
+  CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_COMPARE_EVIDENCE_LIMIT, EXPERIMENT_EXPORT_VERSION,
+  EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION, LEGACY_EXPERIMENT_SCHEMA_VERSION, MAX_EXPERIMENTS_PER_PLAN,
+  MAX_EXPERIMENT_EXPORT_BYTES, PREVIOUS_EXPERIMENT_SCHEMA_VERSION, compareExperimentSources,
+  parseErrorCategoryList, readExperimentRequest,
 } from "../src/experiments.ts";
 import type {
-  CompletedExperimentAttempt, ExperimentFilters, ExperimentResult, PendingExperimentAttempt,
+  CompletedExperimentAttempt, ExperimentFilters, ExperimentRecordSource, ExperimentResult, PendingExperimentAttempt,
 } from "../src/experiments.ts";
 import { PLAN_LIMITS, PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanFields, PlanResult, PlanUnit, PracticePlan } from "../src/practice.ts";
@@ -91,7 +92,7 @@ function completeRequest(plan: PracticePlan, revision: number, experimentId: str
   return {
     kind: "complete", planId: plan.id, planRevision: plan.revision, revision, experimentId, attemptId,
     performanceEvidence: "Checked six answers against the answer key; four matched.",
-    errorCategories: ["Step missed"],
+    errorCategories: ["Step missed"], independentEvidence: null,
     feedback: [
       { provenance: "human", attribution: "Study partner", text: "The second explanation was clearer." },
       { provenance: "environment", attribution: "Answer key", text: "Two answers did not match." },
@@ -250,6 +251,9 @@ test("validates request shapes, confidence stops, counts, feedback provenance an
   const goodComplete = completeRequest(plan, 2, experimentId, attemptId);
   const goodBegin = beginRequest(plan, 2, experimentId);
   const clientTaskContext = { objective: "Client supplied", evidenceRequirements: "Client supplied" };
+  const completeWithoutIndependentEvidence = { ...goodComplete } as Record<string, unknown>;
+  delete completeWithoutIndependentEvidence.independentEvidence;
+  const goodIndependentEvidence = { provenance: "human", attribution: "Peer observer", observation: "Four of six matched." };
   const invalid: unknown[] = [
     null, [], {}, { ...goodBegin, unknown: true },
     { ...createRequest(plan, 2, "Q"), planId: "../outside" },
@@ -264,11 +268,24 @@ test("validates request shapes, confidence stops, counts, feedback provenance an
     { ...goodBegin, confidence: 40 }, { ...goodBegin, confidence: "50" },
     { ...goodBegin, experimentId: "not-a-uuid" },
     { ...goodBegin, taskContext: clientTaskContext },
+    { ...goodBegin, independentEvidence: goodIndependentEvidence }, { ...goodBegin, independentEvidence: null },
     { ...goodBegin, performanceEvidence: "not allowed before confidence capture" },
     { ...goodBegin, known: true },
     { ...goodComplete, confidenceBefore: 50 }, { ...goodComplete, phase: "after" },
     { ...goodComplete, method: "drill" }, { ...goodComplete, planRevision: 0 },
     { ...goodComplete, taskContext: clientTaskContext }, { ...goodComplete, taskContext: null },
+    completeWithoutIndependentEvidence, { ...goodComplete, independentEvidence: undefined },
+    { ...goodComplete, independentEvidence: "human" }, { ...goodComplete, independentEvidence: [] },
+    { ...goodComplete, independentEvidence: { provenance: "ai", attribution: "AI note", observation: "Good." } },
+    { ...goodComplete, independentEvidence: { provenance: "self", attribution: "Me", observation: "Good." } },
+    { ...goodComplete, independentEvidence: { provenance: ["human"], attribution: "Peer", observation: "Good." } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, extra: "no" } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, attribution: " " } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, observation: "  Peer said four matched" } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, attribution: "line\nbreak" } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, attribution: "x".repeat(121) } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, observation: "" } },
+    { ...goodComplete, independentEvidence: { ...goodIndependentEvidence, observation: "x".repeat(1201) } },
     { ...goodComplete, revision: -1 }, { ...goodComplete, attemptId: "not-a-uuid" },
     { ...goodComplete, performanceEvidence: "  " }, { ...goodComplete, performanceEvidence: " x" },
     { ...goodComplete, performanceEvidence: "x".repeat(1201) },
@@ -411,6 +428,11 @@ test("rejects corrupt, newer and tampered experiment journals without rewriting 
       record.schemaVersion = LEGACY_EXPERIMENT_SCHEMA_VERSION;
       fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
     },
+    () => {
+      const record = JSON.parse(original);
+      record.experiments[0].attempts[0].independentEvidence = null;
+      fs.writeFileSync(host.experimentFile(plan.id), JSON.stringify(record));
+    },
   ];
   for (const makeTampered of tamperedSnapshots) {
     makeTampered();
@@ -457,13 +479,14 @@ test("rechecks plan revision and current unit before writes; supports explicit d
   const begun = expectExperiment(host.call(beginRequest(plan, 1, experimentId)));
   const pendingId = begun.experiment.attempts[0]!.id;
   const afterBegin = fs.readFileSync(file, "utf8");
-  assert.deepEqual(host.call(completeRequest(plan, 1, experimentId, pendingId)), { status: "conflict" });
-  assert.deepEqual(host.call(completeRequest(plan, 2, experimentId, pendingId, { planRevision: 2 })), { status: "conflict" });
+  const externalEvidence = { provenance: "environment", attribution: "Synthetic runner", observation: "Four of six matched." };
+  assert.deepEqual(host.call(completeRequest(plan, 1, experimentId, pendingId, { independentEvidence: externalEvidence })), { status: "conflict" });
+  assert.deepEqual(host.call(completeRequest(plan, 2, experimentId, pendingId, { planRevision: 2, independentEvidence: externalEvidence })), { status: "conflict" });
   assert.equal(fs.readFileSync(file, "utf8"), afterBegin);
 
   // Learning Path deletion or unavailability blocks new writes but preserves the journal.
   host.removeNode();
-  assert.deepEqual(host.call(completeRequest(plan, 2, experimentId, pendingId)), { status: "stale" });
+  assert.deepEqual(host.call(completeRequest(plan, 2, experimentId, pendingId, { independentEvidence: externalEvidence })), { status: "stale" });
   assert.deepEqual(host.call({ kind: "discard", planId: plan.id, planRevision: plan.revision, revision: 2, experimentId, attemptId: pendingId }), { status: "stale" });
   assert.equal(fs.readFileSync(file, "utf8"), afterBegin);
   host.restorePath();
@@ -575,6 +598,9 @@ test("comparison slices completed attempts by unit, method and provenance with t
   ]);
   assert.equal(all.comparison.feedback.attemptsWithFeedback, 3);
   assert.deepEqual(all.comparison.feedback.counts, { ai: 1, environment: 1, human: 1, audience: 1 });
+  assert.deepEqual(all.comparison.independentEvidence, {
+    before: { recorded: 0, notRecorded: 2 }, after: { recorded: 0, notRecorded: 2 }, items: [], itemsTruncated: false,
+  });
   assert.deepEqual(all.facets.methods, [
     { method: "retrieval", attemptCount: 2 }, { method: "drill", attemptCount: 1 }, { method: "other", attemptCount: 1 },
   ]);
@@ -632,11 +658,11 @@ test("comparison slices completed attempts by unit, method and provenance with t
   assert.ok(exported.bytes <= MAX_EXPERIMENT_EXPORT_BYTES);
   const data = JSON.parse(exported.content);
   assert.equal(data.format, "ultrathinking.experiment-export");
-  assert.equal(data.formatVersion, 2);
-  assert.equal(EXPERIMENT_EXPORT_VERSION, 2);
-  assert.equal(EXPERIMENT_SCHEMA_VERSION, 2);
+  assert.equal(data.formatVersion, 3);
+  assert.equal(EXPERIMENT_EXPORT_VERSION, 3);
+  assert.equal(EXPERIMENT_SCHEMA_VERSION, 3);
   assert.deepEqual(data.source, {
-    plugin: "learnharness-ultrathinking", recordSchemaVersion: 2,
+    plugin: "learnharness-ultrathinking", recordSchemaVersion: 3,
     planId: plan1.id, pathId: unit.pathId, nodeId: unit.nodeId, unitTitle: plan1.unitTitle,
   });
   assert.deepEqual(data.experiment, saved.experiment);
@@ -647,6 +673,9 @@ test("comparison slices completed attempts by unit, method and provenance with t
     { category: "step missed", before: 1, after: 1 }, { category: "sign error", before: 0, after: 1 },
   ]);
   assert.deepEqual(data.comparison.feedback.counts, { ai: 1, environment: 1, human: 1, audience: 0 });
+  assert.deepEqual(data.comparison.independentEvidence, {
+    before: { recorded: 0, notRecorded: 1 }, after: { recorded: 0, notRecorded: 1 }, items: [], itemsTruncated: false,
+  });
   assert.equal(expectExport(host.call({ kind: "export", planId: plan1.id, experimentId: exp1.experiment.id })).content, exported.content);
   assert.equal(fs.readFileSync(host.recordPath, "utf8"), rawFixture);
 
@@ -812,9 +841,11 @@ test("legacy v1 journals remain readable, explicit, and unbackfilled until an ex
   assert.equal((readPending.experiment.attempts[0] as PendingExperimentAttempt).taskContext, null);
   const exported = expectExport(host.call({ kind: "export", planId: plan.id, experimentId }));
   const exportedData = JSON.parse(exported.content);
-  assert.equal(exportedData.formatVersion, 2);
-  assert.equal(exportedData.source.recordSchemaVersion, 2);
+  assert.equal(exportedData.formatVersion, 3);
+  assert.equal(exportedData.source.recordSchemaVersion, 3);
   assert.equal(exportedData.experiment.attempts[0].taskContext, null);
+  assert.equal("independentEvidence" in exportedData.experiment.attempts[0], false,
+    "pending attempts do not have independent performance evidence");
   assert.equal(exported.content.includes("Legacy task objective before snapshots"), false);
   assert.equal(exported.content.includes("Legacy evidence requirement"), false);
   assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8"), legacyText);
@@ -831,9 +862,11 @@ test("legacy v1 journals remain readable, explicit, and unbackfilled until an ex
   })));
   const legacyCompleted = completedLegacy.experiment.attempts[0] as CompletedExperimentAttempt;
   assert.equal(legacyCompleted.taskContext, null);
+  assert.equal(legacyCompleted.independentEvidence, null);
   const upgradedFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
   assert.equal(upgradedFile.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(upgradedFile.experiments[0].attempts[0].taskContext, null);
+  assert.equal(upgradedFile.experiments[0].attempts[0].independentEvidence, null);
 
   // A newly begun attempt does capture the current plan context.
   const newBegin = expectExperiment(host.call(beginRequest(updatedPlan, completedLegacy.revision, experimentId, {
@@ -842,14 +875,265 @@ test("legacy v1 journals remain readable, explicit, and unbackfilled until an ex
   assert.deepEqual(newBegin.experiment.attempts[0]!.taskContext, {
     objective: "Current task after plan edit", evidenceRequirements: "Current evidence requirement",
   });
+  assert.equal("independentEvidence" in newBegin.experiment.attempts[0]!, false);
   const newFile = JSON.parse(fs.readFileSync(host.experimentFile(plan.id), "utf8"));
   assert.equal(newFile.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
   assert.equal(newFile.experiments[0].attempts[0].taskContext.objective, "Current task after plan edit");
+  assert.equal(newFile.experiments[0].attempts[0].independentEvidence, undefined,
+    "pending attempts do not accept or store independent evidence");
   assert.equal(newFile.experiments[0].attempts[1].taskContext, null);
+  assert.equal(newFile.experiments[0].attempts[1].independentEvidence, null);
 
   host.restart();
   const afterRestart = expectExperiment(host.call({ kind: "get", planId: plan.id, experimentId }));
   assert.equal((afterRestart.experiment.attempts[0] as PendingExperimentAttempt).taskContext?.objective,
     "Current task after plan edit");
   assert.equal((afterRestart.experiment.attempts[1] as CompletedExperimentAttempt).taskContext, null);
+});
+
+test("independent external-source evidence compares with confidence and survives export/offline restart", async (t) => {
+  const host = setup(t);
+  const plan = host.createPlan();
+  const created = expectExperiment(host.call(createRequest(plan, 0, "Does retrieval reduce missed steps?")));
+  const experimentId = created.experiment.id;
+
+  const begunBefore = expectExperiment(host.call(beginRequest(plan, created.revision, experimentId, {
+    phase: "before", method: "retrieval", confidence: 50,
+  })));
+  const beforePending = begunBefore.experiment.attempts[0]!;
+  assert.equal("independentEvidence" in beforePending, false,
+    "starting an attempt stores confidence and task context before any independent evidence");
+  const beforeExternal = { provenance: "environment", attribution: "Synthetic answer key", observation: "Four of six answers matched." };
+  await sleep();
+  const completedBefore = expectExperiment(host.call(completeRequest(plan, begunBefore.revision, experimentId, beforePending.id, {
+    performanceEvidence: "I recalled four of six answers correctly.", errorCategories: ["Step missed"],
+    independentEvidence: beforeExternal,
+    feedback: [{ provenance: "ai", attribution: "AI helper", text: "Show the intermediate step." }],
+    reflection: "I should check the intermediate step.",
+  })));
+  const beforeRecord = completedBefore.experiment.attempts[0] as CompletedExperimentAttempt;
+  assert.equal(beforeRecord.confidenceBefore, 50);
+  assert.deepEqual(beforeRecord.independentEvidence, beforeExternal);
+  assert.equal(beforeRecord.performanceEvidence, "I recalled four of six answers correctly.");
+  assert.equal(beforeRecord.feedback[0]?.text, "Show the intermediate step.");
+
+  await sleep();
+  const begunAfter = expectExperiment(host.call(beginRequest(plan, completedBefore.revision, experimentId, {
+    phase: "after", method: "drill", confidence: 90,
+  })));
+  const afterPending = begunAfter.experiment.attempts[0]!;
+  await sleep();
+  const afterExternal = { provenance: "human", attribution: "Study partner", observation: "Solved five of six unaided." };
+  const completedAfter = expectExperiment(host.call(completeRequest(plan, begunAfter.revision, experimentId, afterPending.id, {
+    performanceEvidence: "I solved five new problems.", errorCategories: [], independentEvidence: afterExternal,
+    feedback: [{ provenance: "human", attribution: "Study partner", text: "Clearer steps this time." }],
+    reflection: "The method seemed to help.",
+  })));
+
+  await sleep();
+  const begunAbsent = expectExperiment(host.call(beginRequest(plan, completedAfter.revision, experimentId, {
+    phase: "after", method: "drill", confidence: 70,
+  })));
+  const absentPending = begunAbsent.experiment.attempts[0]!;
+  await sleep();
+  const completedAbsent = expectExperiment(host.call(completeRequest(plan, begunAbsent.revision, experimentId, absentPending.id, {
+    performanceEvidence: "I tried another problem.", errorCategories: [], independentEvidence: null, feedback: [],
+    reflection: "No external check yet.",
+  })));
+  const stored = completedAbsent.experiment;
+  assert.deepEqual(stored.attempts.map((attempt) => attempt.status === "completed" ? attempt.independentEvidence : undefined),
+    [null, afterExternal, beforeExternal]);
+
+  const all = expectComparison(host.call({ kind: "compare", filters: filters() }));
+  assert.equal(all.comparison.attemptCount, 3);
+  assert.deepEqual(all.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(all.comparison.independentEvidence.after, { recorded: 1, notRecorded: 1 });
+  assert.equal(all.comparison.independentEvidence.itemsTruncated, false);
+  assert.deepEqual(all.comparison.independentEvidence.items.map(({ phase, method, confidenceBefore, provenance, attribution, observation }) =>
+    ({ phase, method, confidenceBefore, provenance, attribution, observation })), [
+    { phase: "after", method: "drill", confidenceBefore: 90, provenance: "human",
+      attribution: "Study partner", observation: "Solved five of six unaided." },
+    { phase: "before", method: "retrieval", confidenceBefore: 50, provenance: "environment",
+      attribution: "Synthetic answer key", observation: "Four of six answers matched." },
+  ]);
+  const drill = expectComparison(host.call({ kind: "compare", filters: filters({ method: "drill" }) }));
+  assert.equal(drill.comparison.attemptCount, 2);
+  assert.deepEqual(drill.comparison.independentEvidence.before, { recorded: 0, notRecorded: 0 });
+  assert.deepEqual(drill.comparison.independentEvidence.after, { recorded: 1, notRecorded: 1 });
+  assert.equal(drill.comparison.independentEvidence.items.length, 1);
+  assert.equal(drill.comparison.independentEvidence.items[0]?.provenance, "human");
+
+  const savedBytes = fs.readFileSync(host.experimentFile(plan.id), "utf8");
+  const persisted = JSON.parse(savedBytes);
+  assert.equal(persisted.schemaVersion, 3);
+  assert.deepEqual(persisted.experiments[0].attempts[1].independentEvidence, afterExternal);
+  assert.equal(persisted.experiments[0].attempts[0].independentEvidence, null);
+  host.restart();
+  fs.rmSync(host.providerData, { recursive: true, force: true });
+  assert.deepEqual(host.call({ kind: "get", planId: plan.id, experimentId }), {
+    status: "experiment", revision: completedAbsent.revision, experiment: stored,
+  });
+  const exported = expectExport(host.call({ kind: "export", planId: plan.id, experimentId }));
+  const data = JSON.parse(exported.content);
+  assert.equal(data.formatVersion, 3);
+  assert.equal(data.source.recordSchemaVersion, 3);
+  assert.deepEqual(data.experiment, stored);
+  assert.deepEqual(data.experiment.attempts.map((attempt: CompletedExperimentAttempt) => attempt.independentEvidence),
+    [null, afterExternal, beforeExternal]);
+  assert.deepEqual(data.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(data.comparison.independentEvidence.after, { recorded: 1, notRecorded: 1 });
+  assert.equal(data.comparison.independentEvidence.items.length, 2);
+  assert.equal(data.comparison.independentEvidence.items[0].observation, "Solved five of six unaided.");
+  assert.equal(host.call(beginRequest(plan, completedAbsent.revision, experimentId, {
+    phase: "before", method: "drill", confidence: 30,
+  })).status, "provider_unavailable");
+  assert.equal(fs.readFileSync(host.experimentFile(plan.id), "utf8"), savedBytes);
+});
+
+test("rejects malformed independent evidence and mixed legacy keys without rewriting", (t) => {
+  const host = setup(t);
+  const plan = host.createPlan();
+  const created = expectExperiment(host.call(createRequest(plan, 0, "Tamper independent evidence")));
+  const experimentId = created.experiment.id;
+  const begun = expectExperiment(host.call(beginRequest(plan, created.revision, experimentId)));
+  const attemptId = begun.experiment.attempts[0]!.id;
+  expectExperiment(host.call(completeRequest(plan, begun.revision, experimentId, attemptId, {
+    performanceEvidence: "Learner report.", errorCategories: [],
+    independentEvidence: { provenance: "human", attribution: "Peer observer", observation: "Four of six matched." },
+    feedback: [], reflection: "Reflection.",
+  })));
+  const file = host.experimentFile(plan.id);
+  const original = fs.readFileSync(file, "utf8");
+  type TamperRecord = { schemaVersion: number; experiments: { attempts: Record<string, unknown>[] }[] };
+  function writeTampered(mutator: (record: TamperRecord) => void): void {
+    const record = JSON.parse(original) as TamperRecord;
+    mutator(record);
+    fs.writeFileSync(file, JSON.stringify(record));
+  }
+  const mutations: ((record: TamperRecord) => void)[] = [
+    (record) => { delete record.experiments[0]!.attempts[0]!.independentEvidence; },
+    (record) => {
+      record.experiments[0]!.attempts[0]!.independentEvidence = { provenance: "ai", attribution: "AI note", observation: "Good." };
+    },
+    (record) => {
+      record.experiments[0]!.attempts[0]!.independentEvidence = { provenance: "human", attribution: " ", observation: "Good." };
+    },
+    (record) => {
+      record.experiments[0]!.attempts[0]!.independentEvidence = {
+        provenance: "human", attribution: "Peer", observation: "x".repeat(1201),
+      };
+    },
+    (record) => {
+      record.experiments[0]!.attempts[0]!.independentEvidence = {
+        provenance: "human", attribution: "Peer", observation: "Good.", extra: true,
+      };
+    },
+    (record) => { record.schemaVersion = PREVIOUS_EXPERIMENT_SCHEMA_VERSION; },
+  ];
+  for (const mutate of mutations) {
+    writeTampered(mutate);
+    const malformedBytes = fs.readFileSync(file, "utf8");
+    assert.deepEqual(host.call({ kind: "get", planId: plan.id, experimentId }), { status: "corrupt" });
+    assert.deepEqual(host.call({ kind: "export", planId: plan.id, experimentId }), { status: "corrupt" });
+    assert.equal(fs.readFileSync(file, "utf8"), malformedBytes);
+  }
+});
+
+test("legacy v2 journals expose independent evidence as null and upgrade only on an explicit write", async (t) => {
+  const host = setup(t);
+  const plan = host.createPlan();
+  const created = expectExperiment(host.call(createRequest(plan, 0, "Legacy v2 independent evidence")));
+  const experimentId = created.experiment.id;
+  const begunFirst = expectExperiment(host.call(beginRequest(plan, created.revision, experimentId, {
+    phase: "before", method: "retrieval", confidence: 50,
+  })));
+  const firstAttempt = begunFirst.experiment.attempts[0]!;
+  const completedFirst = expectExperiment(host.call(completeRequest(plan, begunFirst.revision, experimentId, firstAttempt.id, {
+    performanceEvidence: "First attempt complete.", errorCategories: [],
+    independentEvidence: { provenance: "environment", attribution: "Legacy answer key", observation: "Five of six matched." },
+    feedback: [], reflection: "First reflection.",
+  })));
+  const begunSecond = expectExperiment(host.call(beginRequest(plan, completedFirst.revision, experimentId, {
+    phase: "after", method: "drill", confidence: 90,
+  })));
+  const secondPending = begunSecond.experiment.attempts[0]!;
+  const file = host.experimentFile(plan.id);
+  const legacy = JSON.parse(fs.readFileSync(file, "utf8"));
+  legacy.schemaVersion = PREVIOUS_EXPERIMENT_SCHEMA_VERSION;
+  const legacyCompletedRaw = legacy.experiments[0].attempts.find((entry: { status: string }) => entry.status === "completed");
+  assert.ok(legacyCompletedRaw);
+  delete legacyCompletedRaw.independentEvidence;
+  const legacyText = `${JSON.stringify(legacy, null, 2)}\n`;
+  fs.writeFileSync(file, legacyText);
+
+  const read = expectExperiment(host.call({ kind: "get", planId: plan.id, experimentId }));
+  const readCompleted = read.experiment.attempts.find(({ status }) => status === "completed") as CompletedExperimentAttempt;
+  const readPending = read.experiment.attempts.find(({ status }) => status === "pending") as PendingExperimentAttempt;
+  assert.equal(readCompleted.independentEvidence, null, "legacy v2 attempts never fabricate independent evidence");
+  assert.deepEqual(readCompleted.taskContext, firstAttempt.taskContext);
+  assert.equal("independentEvidence" in readPending, false);
+  const exported = expectExport(host.call({ kind: "export", planId: plan.id, experimentId }));
+  const exportedData = JSON.parse(exported.content);
+  assert.equal(exportedData.formatVersion, 3);
+  assert.equal(exportedData.source.recordSchemaVersion, 3);
+  assert.equal(exportedData.experiment.attempts.find((entry: { status: string }) => entry.status === "completed").independentEvidence, null);
+  assert.equal(exported.content.includes("Legacy answer key"), false);
+  assert.equal(exported.content.includes("Five of six matched."), false);
+  assert.equal(fs.readFileSync(file, "utf8"), legacyText);
+
+  await sleep();
+  const newEvidence = { provenance: "audience", attribution: "New learner", observation: "Completed with one hint." };
+  const completedSecond = expectExperiment(host.call(completeRequest(plan, begunSecond.revision, experimentId, secondPending.id, {
+    performanceEvidence: "After attempt complete.", errorCategories: [], independentEvidence: newEvidence, feedback: [],
+    reflection: "After reflection.",
+  })));
+  const upgraded = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(upgraded.schemaVersion, 3);
+  const upgradedFirst = upgraded.experiments[0].attempts.find((entry: { id: string }) => entry.id === firstAttempt.id);
+  const upgradedSecond = upgraded.experiments[0].attempts.find((entry: { id: string }) => entry.id === secondPending.id);
+  assert.equal(upgradedFirst.independentEvidence, null);
+  assert.deepEqual(upgradedFirst.taskContext, firstAttempt.taskContext);
+  assert.deepEqual(upgradedSecond.independentEvidence, newEvidence);
+  const newCompleted = completedSecond.experiment.attempts.find(({ id }) => id === secondPending.id) as CompletedExperimentAttempt;
+  const oldCompleted = completedSecond.experiment.attempts.find(({ id }) => id === firstAttempt.id) as CompletedExperimentAttempt;
+  assert.deepEqual(newCompleted.independentEvidence, newEvidence);
+  assert.equal(oldCompleted.independentEvidence, null);
+  host.restart();
+  assert.deepEqual(host.call({ kind: "get", planId: plan.id, experimentId }), {
+    status: "experiment", revision: completedSecond.revision, experiment: completedSecond.experiment,
+  });
+});
+
+test("comparison bounds independent evidence excerpts at 24 while keeping full before/after counts", () => {
+  const base = Date.parse("2026-02-01T00:00:00.000Z");
+  const sources: ExperimentRecordSource[] = Array.from({ length: 30 }, (_, index) => {
+    const phase = index % 2 === 0 ? "before" as const : "after" as const;
+    const provenance = (["human", "environment", "audience"] as const)[index % 3]!;
+    return {
+      planId: `plan-${index}`, pathId: "path-velora-beads", nodeId: "n-velora-holistic", unitTitle: "Test unit",
+      experiment: {
+        id: `experiment-${index}`, question: `Question ${index}`, createdAt: new Date(base + index * 1000).toISOString(),
+        attempts: [{
+          id: `attempt-${index}`, status: "completed", phase, method: "drill",
+          confidenceBefore: CONFIDENCE_STOPS[index % CONFIDENCE_STOPS.length]!, startedAt: new Date(base + index * 1000).toISOString(),
+          completedAt: new Date(base + index * 1000 + 1).toISOString(), planRevision: 1,
+          taskContext: { objective: "Objective", evidenceRequirements: "" }, performanceEvidence: `Learner note ${index}`,
+          errorCategories: [], independentEvidence: index < 26
+            ? { provenance, attribution: `Source ${index}`, observation: `Observation ${index}` }
+            : null,
+          feedback: [], reflection: "Reflection",
+        }],
+      },
+    };
+  });
+  const result = compareExperimentSources(sources, EMPTY_EXPERIMENT_FILTERS);
+  assert.equal(result.comparison.attemptCount, 30);
+  assert.deepEqual(result.comparison.independentEvidence.before, { recorded: 13, notRecorded: 2 });
+  assert.deepEqual(result.comparison.independentEvidence.after, { recorded: 13, notRecorded: 2 });
+  assert.equal(result.comparison.independentEvidence.items.length, EXPERIMENT_COMPARE_EVIDENCE_LIMIT);
+  assert.equal(result.comparison.independentEvidence.itemsTruncated, true);
+  assert.deepEqual(result.comparison.independentEvidence.items.map(({ attemptId }) => attemptId),
+    Array.from({ length: EXPERIMENT_COMPARE_EVIDENCE_LIMIT }, (_, offset) => `attempt-${25 - offset}`));
+  assert.equal(result.comparison.independentEvidence.items[0]?.observation, "Observation 25");
+  assert.equal(result.comparison.independentEvidence.items[EXPERIMENT_COMPARE_EVIDENCE_LIMIT - 1]?.observation, "Observation 2");
 });

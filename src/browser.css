@@ -58,6 +58,7 @@
 .ultrathinking-experiment-list li { margin-block: 0.25rem; }
 .ultrathinking-experiment-form { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
 .ultrathinking-experiment-feedback { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
+.ultrathinking-experiment-independent-evidence { border: 1px dashed var(--border, currentColor); border-radius: 0.375rem; padding: 0.5rem 0.75rem; margin-block: 0.75rem; }
 .ultrathinking-experiment-phases {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; margin-block: 0.75rem;
 }
