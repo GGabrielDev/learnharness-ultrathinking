@@ -2,7 +2,7 @@
   "apiVersion": 1,
   "id": "learnharness-ultrathinking",
   "name": "Ultrathinking",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minAppVersion": "0.9.0",
   "description": "A companion for deliberate practice with Learning Path: browse paths, keep practice plans, run drills, review artifacts, and use an in-session companion.",
   "main": "main.js",
