@@ -101,9 +101,9 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     controlHeading("New text artifact");
   }
 
-  async function send(raw: unknown, waiting: string, modelTarget?: HTMLElement): Promise<void> {
+  async function send(input: ArtifactRequest, waiting: string, modelTarget?: HTMLElement): Promise<void> {
     if (!options.live() || busy) return;
-    const request = readArtifactRequest(raw);
+    const request = readArtifactRequest(input);
     if (!request) { status.textContent = artifactStatusText.invalid; return; }
     busy = true;
     const disabledFieldsets = [actions, ...formHost.querySelectorAll("fieldset")];
@@ -223,8 +223,12 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         const attribution = textField(fields, "Who or what supplied this feedback?", ARTIFACT_LIMITS.attribution);
         const text = textField(fields, "What feedback did you receive?", ARTIFACT_LIMITS.feedback);
         const interpretation = textField(fields, "Your interpretation — what will you do with it?", ARTIFACT_LIMITS.interpretation);
-        return () => { void send({ kind: "manual", planId, id, provenance: source.value, attribution: attribution.value,
-          text: text.value, interpretation: interpretation.value }, "Saving feedback…"); };
+        return () => {
+          const provenance = MANUAL_SOURCES.find((candidate) => candidate === source.value);
+          if (!provenance) { status.textContent = artifactStatusText.invalid; return; }
+          void send({ kind: "manual", planId, id, provenance, attribution: attribution.value,
+            text: text.value, interpretation: interpretation.value }, "Saving feedback…");
+        };
       });
     }
     if (!feedback.entries.some(({ provenance }) => provenance === "ai")) {

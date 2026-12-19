@@ -619,6 +619,59 @@ test("comparison filters slice by method, provenance and unit; late async result
   assert.ok(host.ui.calls.every(({ disposed }) => disposed));
 });
 
+test("comparison rerenders replace controls without accumulating stale filter hosts", async () => {
+  const mock = setupMock({ seed: seededSources() });
+  const { host } = mock;
+  const container = host.document.createElement("div") as unknown as HTMLElement;
+  host.document.body.append(container as unknown as Node);
+  const controller = new AbortController();
+  const unmount = mountExperiments(host.ctx, container, { planId: plan.id, signal: controller.signal });
+  requireButton(container, "Load experiments").click();
+  await flush();
+  const controlsHost = container.querySelector<HTMLElement>('[aria-label="Experiment comparison controls"]');
+  const resultsHost = container.querySelector<HTMLElement>('[aria-label="Experiment comparison results"]');
+  assert.ok(controlsHost);
+  assert.ok(resultsHost);
+  const explanationButtons = () => [...controlsHost.querySelectorAll("button")]
+    .filter((button) => button.textContent === "How comparison counts work");
+  const filterLabels = () => [...controlsHost.querySelectorAll("p")]
+    .map((label) => label.textContent)
+    .filter((text): text is string => text === "Practice method slice" || text === "Feedback provenance slice" || text === "Target unit slice");
+  const assertComparisonControls = () => {
+    assert.equal(explanationButtons().length, 1, "one comparison explanation control");
+    for (const label of ["Comparison practice method filter", "Comparison feedback provenance filter", "Comparison target unit filter"]) {
+      assert.equal(controlsHost.querySelectorAll(`[aria-label="${label}"]`).length, 1, `one ${label}`);
+    }
+    assert.deepEqual(filterLabels(), ["Practice method slice", "Feedback provenance slice", "Target unit slice"]);
+    assert.equal(controlsHost.children.length, 3, "only explanation, filters and evidence controls remain");
+  };
+  assertComparisonControls();
+  const initialHow = explanationButtons()[0];
+  assert.ok(initialHow);
+  const initialRecord = host.ui.calls.find(({ element }) => element === initialHow);
+  assert.ok(initialRecord);
+
+  changeSelect(host, container, "Comparison practice method filter", "drill");
+  await flush();
+  assertComparisonControls();
+  assert.equal(controlsHost.contains(initialHow), false);
+  assert.equal(initialRecord.disposed, true);
+  assert.equal(field<HTMLSelectElement>(controlsHost, "Comparison practice method filter").value, "drill");
+  assert.match(resultsHost.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+
+  changeSelect(host, container, "Comparison feedback provenance filter", "ai");
+  await flush();
+  assertComparisonControls();
+  assert.equal(field<HTMLSelectElement>(controlsHost, "Comparison feedback provenance filter").value, "ai");
+  assert.match(resultsHost.textContent ?? "", /Matching completed attempts: 1 across 1 experiment\(s\)/);
+
+  controller.abort();
+  unmount();
+  await flush();
+  assert.equal(container.textContent, "");
+  assert.ok(host.ui.calls.every(({ disposed }) => disposed));
+});
+
 test("resync retains an unsaved completion draft, rejected saves keep it, and a late result after unmount is ignored", async () => {
   const mock = setupMock({
     seed: { revision: 1, extraSources: [], otherExperiment: undefined as unknown as Experiment, experiments: [{

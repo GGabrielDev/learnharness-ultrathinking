@@ -3,12 +3,12 @@ import { createSplitPane } from "./layout.ts";
 import { SESSION_OPERATION, SESSION_PAGE_SIZE } from "./sessions.ts";
 import type { SessionRequest, SessionResult, SessionRow, SessionAvailability } from "./sessions.ts";
 
-const availability: Record<SessionAvailability, string> = {
+const availability = {
   available: "Available", missing: "Not found in LearnHarness", unlinked: "No longer linked to this unit",
   kind_changed: "Session type no longer matches", unverified: "Could not verify this link",
-};
+} satisfies Record<SessionAvailability, string>;
 
-const messages: Record<Exclude<SessionResult["status"], "list" | "open">, string> = {
+const messages = {
   saved: "Session remembered for this plan.", removed: "Ultrathinking association removed. The native session is unchanged.",
   invalid: "Invalid session request.", plan_unavailable: "Cannot read this saved practice plan.",
   unit_missing: "The unit or path is no longer available in Learning Path.",
@@ -18,7 +18,7 @@ const messages: Record<Exclude<SessionResult["status"], "list" | "open">, string
   corrupt: "The saved session associations are invalid and have not been changed.",
   incompatible: "The session associations were saved by a newer version and have not been changed.",
   unavailable: "Could not access session associations. Try again.", limit: "This plan has reached the limit of remembered sessions. Forget one to add another.",
-};
+} satisfies Record<Exclude<SessionResult["status"], "list" | "open">, string>;
 
 export function sessionPanel(ctx: PluginFrontendContext, document: Document, planId: string, live: () => boolean): HTMLElement {
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {

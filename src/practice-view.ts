@@ -10,11 +10,11 @@ import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practi
 import type { PlanHandoff } from "./plan-handoff.ts";
 import { sessionPanel } from "./session-view.ts";
 
-const labels: Record<PlanFields["method"] | PlanFields["attemptStatus"] | PlanFields["feedbackSource"], string> = {
+const labels = {
   retrieval: "Retrieval", drill: "Drill", direct_practice: "Direct practice", other: "Other",
   not_started: "Not started", in_progress: "In progress", completed: "Completed",
   none: "None", self: "Self", human: "Human", environment: "Environment", audience: "Audience", ai: "AI",
-};
+} satisfies Record<PlanFields["method"] | PlanFields["attemptStatus"] | PlanFields["feedbackSource"], string>;
 
 function element<K extends keyof HTMLElementTagNameMap>(document: Document, tag: K, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);

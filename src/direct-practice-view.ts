@@ -157,13 +157,14 @@ export function mountDirectPractice(
 
     function request(kind: "checklist" | "submit"): DirectRequest | null {
       if (!draft || !plan || !saved || loadBusy || draft.saving) return null;
-      const base = { planId, planRevision: plan.revision, revision: draft.revision, session: options.session ?? null, task: draft.task };
+      const currentDraft = draft;
+      const base = { planId, planRevision: plan.revision, revision: currentDraft.revision, session: options.session ?? null, task: currentDraft.task };
       if (kind === "checklist") return readDirectRequest({ kind, ...base });
       const feedback: DirectEvidence["feedback"] = (Object.keys(EXTERNAL_SOURCES) as (keyof typeof EXTERNAL_SOURCES)[])
-        .filter((source) => draft!.feedback[source].text.trim() || draft!.feedback[source].attribution.trim())
-        .map((provenance) => ({ provenance, text: draft!.feedback[provenance].text.trim(), attribution: draft!.feedback[provenance].attribution.trim() }));
+        .filter((source) => currentDraft.feedback[source].text.trim() || currentDraft.feedback[source].attribution.trim())
+        .map((provenance) => ({ provenance, text: currentDraft.feedback[provenance].text.trim(), attribution: currentDraft.feedback[provenance].attribution.trim() }));
       return readDirectRequest({ kind, ...base, evidence: {
-        account: draft.account.trim(), observedErrors: draft.observedErrors.trim(), constraints: draft.constraints.trim(), feedback,
+        account: currentDraft.account.trim(), observedErrors: currentDraft.observedErrors.trim(), constraints: currentDraft.constraints.trim(), feedback,
       } });
     }
     function markDirty(target: Draft): Draft | null {
@@ -181,8 +182,11 @@ export function mountDirectPractice(
       status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
       return null;
     }
-    function textField(fieldScope: HostUiScope, parent: HTMLElement, label: string, value: string, limit: number,
-      accept: (target: Draft, next: string) => void, multiline = true): void {
+    function textField(fieldScope: HostUiScope, parent: HTMLElement, options: {
+      label: string; value: string; limit: number;
+      accept: (target: Draft, next: string) => void; multiline?: boolean;
+    }): void {
+      const { label, value, limit, accept, multiline = true } = options;
       parent.append(el("p", `${label} (${limit} characters max)`));
       const host = el("div"); parent.append(host);
       // Keep drafts bounded even when the host field allows arbitrary input.
@@ -234,20 +238,36 @@ export function mountDirectPractice(
           },
         });
       });
-      textField(formScope, formHost, "What did you attempt?", value.account, DIRECT_LIMITS.account, (target, text) => { target.account = text; });
+      textField(formScope, formHost, {
+        label: "What did you attempt?", value: value.account, limit: DIRECT_LIMITS.account,
+        accept: (target, text) => { target.account = text; },
+      });
       let extra!: PluginWidgetHandle<PluginDisclosureProps>;
       extra = formScope.disclosure(formHost, {
         label: "Errors, constraints and external feedback", expanded: false,
         onChange(expanded) { if (active()) extra.update({ expanded }); },
         content(fields, fieldsSignal) {
           const fieldsScope = createHostUi(ctx.ui, fieldsSignal);
-          textField(fieldsScope, fields, "Observed errors", value.observedErrors, DIRECT_LIMITS.observedErrors, (target, text) => { target.observedErrors = text; });
-          textField(fieldsScope, fields, "Environmental constraints", value.constraints, DIRECT_LIMITS.constraints, (target, text) => { target.constraints = text; });
+          textField(fieldsScope, fields, {
+            label: "Observed errors", value: value.observedErrors, limit: DIRECT_LIMITS.observedErrors,
+            accept: (target, text) => { target.observedErrors = text; },
+          });
+          textField(fieldsScope, fields, {
+            label: "Environmental constraints", value: value.constraints, limit: DIRECT_LIMITS.constraints,
+            accept: (target, text) => { target.constraints = text; },
+          });
           for (const source of Object.keys(EXTERNAL_SOURCES) as (keyof typeof EXTERNAL_SOURCES)[]) {
             const card = el("section"); card.className = "ultrathinking-direct-feedback"; fields.append(card);
             fieldsScope.badge(card, { text: `${EXTERNAL_SOURCES[source]} feedback · learner-attributed` });
-            textField(fieldsScope, card, `${EXTERNAL_SOURCES[source]} source`, value.feedback[source].attribution, DIRECT_LIMITS.attribution, (target, text) => { target.feedback[source].attribution = text; }, false);
-            textField(fieldsScope, card, `${EXTERNAL_SOURCES[source]} feedback`, value.feedback[source].text, DIRECT_LIMITS.feedback, (target, text) => { target.feedback[source].text = text; });
+            textField(fieldsScope, card, {
+              label: `${EXTERNAL_SOURCES[source]} source`, value: value.feedback[source].attribution,
+              limit: DIRECT_LIMITS.attribution, multiline: false,
+              accept: (target, text) => { target.feedback[source].attribution = text; },
+            });
+            textField(fieldsScope, card, {
+              label: `${EXTERNAL_SOURCES[source]} feedback`, value: value.feedback[source].text, limit: DIRECT_LIMITS.feedback,
+              accept: (target, text) => { target.feedback[source].text = text; },
+            });
           }
           return () => fieldsScope.dispose();
         },
@@ -314,19 +334,22 @@ export function mountDirectPractice(
         reviewHost.setAttribute("aria-label", "Review guidance for saved attempt");
         detail.append(reviewHost);
         reviewControls.append(el("h4", "Review guidance"));
-        for (const [label, text] of [["Technique hint", review.hint], ["Rubric", review.rubric], ["Post-attempt debrief", review.debrief]]) {
+        const reviewSections: readonly (readonly [string, string])[] = [
+          ["Technique hint", review.hint], ["Rubric", review.rubric], ["Post-attempt debrief", review.debrief],
+        ];
+        for (const [label, text] of reviewSections) {
           let reveal!: PluginWidgetHandle<PluginDisclosureProps>;
           reveal = reviewScope.disclosure(reviewControls, {
-            label: label!, expanded: false,
+            label, expanded: false,
             onChange(expanded) { if (active()) reveal.update({ expanded }); },
             content(_target, contentSignal) {
               const card = el("section");
               card.className = "ultrathinking-direct-feedback";
               reviewHost.append(card);
-              card.append(el("h5", label!));
+              card.append(el("h5", label));
               const host = el("div"); card.append(host);
               const contentScope = createHostUi(ctx.ui, contentSignal);
-              contentScope.markdown(host, { text: text! });
+              contentScope.markdown(host, { text });
               return () => { contentScope.dispose(); card.remove(); };
             },
           });

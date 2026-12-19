@@ -1167,6 +1167,7 @@ export function mountExperiments(
     if (!live()) return;
     compareScope.dispose();
     compareScope = createHostUi(ctx.ui, signal);
+    comparisonControlsHost.replaceChildren();
     comparisonResultsHost.replaceChildren();
     const scope = compareScope;
     comparisonResultsHost.append(el("h5", "Compare experiments"));

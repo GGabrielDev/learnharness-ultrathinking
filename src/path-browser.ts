@@ -11,6 +11,15 @@ function label(value: string): string {
   return value.replaceAll("_", " ");
 }
 
+interface BrowserListOptions {
+  readonly host: HTMLElement;
+  readonly name: string;
+  readonly offset: number;
+  readonly empty: string;
+  readonly load: (next: number) => void;
+  readonly select: (id: string) => void;
+}
+
 export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"] {
   return (container, signal) => {
     const document = container.ownerDocument;
@@ -86,8 +95,8 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
-    function picker(host: HTMLElement, name: string, page: Preview<BrowserChoice>, offset: number,
-      load: (next: number) => void, select: (id: string) => void): void {
+    function picker(options: BrowserListOptions, page: Preview<BrowserChoice>): void {
+      const { host, name, offset, load, select } = options;
       const caption = element("label", `${name} `);
       const field = element("select");
       const placeholder = element("option", `Choose a ${name.toLowerCase()}`);
@@ -119,13 +128,13 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
-    function loadList(input: BrowserRequest, host: HTMLElement, name: string, offset: number, empty: string,
-      load: (next: number) => void, select: (id: string) => void): Promise<void> {
+    function loadList(input: BrowserRequest, options: BrowserListOptions): Promise<void> {
       return request(input, (result) => {
         if (result.status !== "list") { explain(result); return; }
-        picker(host, name, result.page, offset, load, select);
-        status.textContent = result.page.total === 0 ? empty : result.page.items.length === 0
-          ? "This page no longer has items. Go back a page or reload paths." : "";
+        picker(options, result.page);
+        if (result.page.total === 0) status.textContent = options.empty;
+        else if (result.page.items.length === 0) status.textContent = "This page no longer has items. Go back a page or reload paths.";
+        else status.textContent = "";
       });
     }
 
@@ -141,22 +150,28 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     function loadPaths(offset: number): Promise<void> {
       clear(paths, modules, nodes);
       clearUnit();
-      return loadList({ kind: "paths", offset }, paths, "Learning path", offset, storeStatusText.empty,
-        loadPaths, (pathId) => pathId ? void loadModules(pathId, 0) : (clear(modules, nodes), clearUnit()));
+      return loadList({ kind: "paths", offset }, {
+        host: paths, name: "Learning path", offset, empty: storeStatusText.empty, load: loadPaths,
+        select: (pathId) => pathId ? void loadModules(pathId, 0) : (clear(modules, nodes), clearUnit()),
+      });
     }
     function loadModules(pathId: string, offset: number): Promise<void> {
       clear(modules, nodes);
       clearUnit();
-      return loadList({ kind: "modules", offset, pathId }, modules, "Module", offset, "This path has no modules.",
-        (next) => void loadModules(pathId, next),
-        (moduleId) => moduleId ? void loadNodes(pathId, moduleId, 0) : (clear(nodes), clearUnit()));
+      return loadList({ kind: "modules", offset, pathId }, {
+        host: modules, name: "Module", offset, empty: "This path has no modules.",
+        load: (next) => void loadModules(pathId, next),
+        select: (moduleId) => moduleId ? void loadNodes(pathId, moduleId, 0) : (clear(nodes), clearUnit()),
+      });
     }
     function loadNodes(pathId: string, moduleId: string, offset: number): Promise<void> {
       clear(nodes);
       clearUnit();
-      return loadList({ kind: "nodes", offset, pathId, moduleId }, nodes, "Unit", offset, "This module has no units.",
-        (next) => void loadNodes(pathId, moduleId, next),
-        (nodeId) => nodeId ? void loadNode(pathId, moduleId, nodeId) : clearUnit());
+      return loadList({ kind: "nodes", offset, pathId, moduleId }, {
+        host: nodes, name: "Unit", offset, empty: "This module has no units.",
+        load: (next) => void loadNodes(pathId, moduleId, next),
+        select: (nodeId) => nodeId ? void loadNode(pathId, moduleId, nodeId) : clearUnit(),
+      });
     }
     function loadNode(pathId: string, moduleId: string, nodeId: string): Promise<void> {
       clearUnit();
