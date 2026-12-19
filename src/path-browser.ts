@@ -6,6 +6,7 @@ import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
 import { planEditor } from "./practice-view.ts";
+import { isNativeChatId } from "./sessions.ts";
 
 function label(value: string): string {
   return value.replaceAll("_", " ");
@@ -65,7 +66,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     const modules = element("div");
     const nodes = element("div");
     const linkedHost = element("section");
-    linkedHost.setAttribute("aria-label", "Linked sessions");
+    linkedHost.setAttribute("aria-label", "Linked session actions");
     const createPlanHost = element("section");
     createPlanHost.setAttribute("aria-label", "Practice plan creation");
     const detailHint = element("p", "Choose a path, module, and unit to see its read-only details.");
@@ -199,21 +200,29 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     }
 
     function renderLinkedSessions(node: BrowserNode): void {
-      linkedHost.append(element("h3", "Linked sessions"));
-      renderPreview(linkedHost, "Learning Path links", node.sessions, (value, item) => {
-        const description = `${value.label} (${label(value.kind)}, added ${value.createdAt.slice(0, 10)})`;
-        item.append(element("span", `${description} `));
-        // Navigation is mediated by the host, and does not fetch a transcript here.
-        if (/^[A-Za-z0-9_-]{1,128}$/.test(value.chatId)) {
-          const open = button("Open session", () => {
-            if (linkedHost.contains(item)) ctx.app.openSession(value.chatId);
-          });
-          open.setAttribute("aria-label", `Open session: ${value.label}`);
-          item.append(open);
-        }
+      renderPreview(selectedUnit, "Linked sessions", node.sessions, (value, item) => {
+        if (isNativeChatId(value.chatId)) item.setAttribute("data-session-id", value.chatId);
+        item.append(element("span", `${value.label} (${label(value.kind)}, added ${value.createdAt.slice(0, 10)})`));
       });
       if (node.sessions.total) {
-        linkedHost.append(element("p", "Linked sessions may have been removed from LearnHarness since they were linked. Opening a session uses host navigation only."));
+        selectedUnit.append(element("p", "Linked sessions may have been removed from LearnHarness since they were linked. Opening a session uses host navigation only."));
+      }
+      const actions = element("ul");
+      for (const value of node.sessions.items) {
+        if (!isNativeChatId(value.chatId)) continue;
+        const item = element("li");
+        item.setAttribute("data-session-id", value.chatId);
+        item.append(element("span", `${value.label} `));
+        // Navigation is mediated by the host, and does not fetch a transcript here.
+        const open = button("Open session", () => {
+          if (linkedHost.contains(item)) ctx.app.openSession(value.chatId);
+        });
+        open.setAttribute("aria-label", `Open session: ${value.label}`);
+        item.append(open);
+        actions.append(item);
+      }
+      if (actions.childElementCount > 0) {
+        linkedHost.append(element("h4", "Linked session actions"), actions);
       }
     }
 

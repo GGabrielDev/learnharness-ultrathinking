@@ -50,14 +50,17 @@ sibling-store discovery.
 ## Interaction-left, static-details-right layout
 
 The main Ultrathinking views use two side-by-side panes on wide host windows.
-The **left pane contains every control**: path, module and unit selection; linked
-lesson/session references and their session actions; saved-plan selection and
-the plan editor; retrieval, artifact, direct-practice and experiment forms,
+The **left pane contains every control**: path, module and unit selection;
+linked lesson/session actions with minimal target labels; saved-plan selection
+and the plan editor; retrieval, artifact, direct-practice and experiment forms,
 filters, disclosure toggles, save/reload/export actions and other interactive
 host widgets. The **right pane shows read-only data**: the selected lesson's
-goal, source anchor, progression, watchpoints and pivots; saved plan summaries;
-attempt results; artifact content and feedback; direct-practice accounts and
-review guidance; experiment details, evidence, comparisons and export snapshots.
+goal, source anchor, progression, watchpoints, pivots and linked-session
+metadata; saved plan summaries; attempt results; artifact content and feedback;
+direct-practice accounts and review guidance; experiment details, evidence,
+comparisons and export snapshots. Linked-session labels, kinds, dates,
+availability, remembered-association details and page counts stay in the
+right pane; the left actions identify their target and use stable session IDs.
 The right pane never contains buttons, inputs, selects, form fields, disclosure
 toggles, filters or popovers. Selecting or saving updates the matching static
 detail in place, including when those updates arrive through an authoritative

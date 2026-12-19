@@ -35,7 +35,7 @@ export function sessionPanel(ctx: PluginFrontendContext, document: Document, pla
   const controls = element("fieldset");
   const status = element("p");
   status.setAttribute("role", "status");
-  const rows = element("div");
+  const actionRows = element("div");
   let busy = false;
   let offset = 0;
   function button(text: string, action: () => void): HTMLButtonElement {
@@ -45,60 +45,114 @@ export function sessionPanel(ctx: PluginFrontendContext, document: Document, pla
     return control;
   }
   const discover = button("Find linked sessions", () => { void load(0); });
-  controls.append(element("legend", "Teaching and Practice"), discover, rows);
+  controls.append(element("legend", "Teaching and Practice"), discover, actionRows);
   controlsCell.append(element("h4", "Native sessions"), element("p",
     "To start or attach a session, use Learning Path in the sidebar and open this unit there. To return from a chat, choose Ultrathinking → Saved practice plans. Nothing is sent or changed in a chat from this panel."),
     controls, status);
-  detailsCell.append(element("p", "Linked lesson and session metadata comes from Learning Path. Opening or remembering a session uses host navigation or Ultrathinking-owned associations; no transcript is stored here and native sessions are not changed."));
+  const detailsBody = element("section");
+  detailsBody.setAttribute("aria-label", "Linked session metadata");
+  detailsCell.append(element("p", "Linked lesson and session metadata comes from Learning Path. Opening or remembering a session uses host navigation or Ultrathinking-owned associations; no transcript is stored here and native sessions are not changed."), detailsBody);
 
   const call = (request: SessionRequest) => ctx.call<SessionResult>(SESSION_OPERATION, request);
-  function showRows(title: string, sessions: readonly SessionRow[], empty: string): void {
-    rows.append(element("h5", title));
-    if (!sessions.length) { rows.append(element("p", empty)); return; }
+  function sessionLabel(row: SessionRow): string {
+    return row.label || row.chatId;
+  }
+  function sessionKind(row: SessionRow): string {
+    return row.kind === "teaching" ? "Teaching" : "Practice";
+  }
+  function sessionDescription(row: SessionRow): string {
+    const remembered = row.rememberedAt ? ` Remembered for this plan on ${row.rememberedAt.slice(0, 10)}.` : "";
+    return `${sessionLabel(row)} (${sessionKind(row)}) — ${availability[row.availability]}.${remembered}`;
+  }
+  function actionItem(row: SessionRow): HTMLElement | null {
+    const label = sessionLabel(row);
+    const item = element("li");
+    item.setAttribute("data-session-id", row.chatId);
+    item.append(element("span", `${label} `));
+    let hasAction = false;
+    if (row.availability === "available") {
+      const open = button("Open session", () => { void act("open", row.chatId); });
+      open.setAttribute("aria-label", `Open session: ${label}`);
+      item.append(open);
+      hasAction = true;
+      if (!row.rememberedAt) {
+        const remember = button("Remember for this plan", () => { void act("remember", row.chatId); });
+        remember.setAttribute("aria-label", `Remember for this plan: ${label}`);
+        item.append(remember);
+      }
+    }
+    if (row.rememberedAt) {
+      const forget = button("Forget association", () => { void act("forget", row.chatId); });
+      forget.setAttribute("aria-label", `Forget association: ${label}`);
+      item.append(forget);
+      hasAction = true;
+    }
+    return hasAction ? item : null;
+  }
+  function appendActions(host: HTMLElement, sessions: readonly SessionRow[]): void {
+    for (const row of sessions) {
+      const item = actionItem(row);
+      if (item) host.append(item);
+    }
+  }
+  function renderMetadata(title: string, sessions: readonly SessionRow[], empty: string, total = sessions.length): void {
+    detailsBody.append(element("h5", `${title} (${total})`));
+    if (!sessions.length) { detailsBody.append(element("p", empty)); return; }
     const items = element("ul");
     for (const row of sessions) {
       const item = element("li");
-      const kind = row.kind === "teaching" ? "Teaching" : "Practice";
-      const label = row.label || row.chatId;
-      item.append(element("span", `${label} (${kind}) — ${availability[row.availability]}. `));
-      if (row.availability === "available") {
-        const open = button("Open session", () => { void act("open", row.chatId); });
-        open.setAttribute("aria-label", `Open session: ${label}`);
-        item.append(open);
-        if (!row.rememberedAt) item.append(button("Remember for this plan", () => { void act("remember", row.chatId); }));
-      }
-      if (row.rememberedAt) item.append(button("Forget association", () => { void act("forget", row.chatId); }));
+      item.setAttribute("data-session-id", row.chatId);
+      item.textContent = sessionDescription(row);
       items.append(item);
     }
-    rows.append(items);
+    detailsBody.append(items);
   }
 
   function render(result: Extract<SessionResult, { status: "list" }>, page: number): void {
     offset = page;
-    rows.replaceChildren();
+    actionRows.replaceChildren();
+    detailsBody.replaceChildren();
     discover.textContent = "Refresh linked sessions";
     if (result.discovery !== "ready") {
-      rows.append(element("p", `${messages[result.discovery]} Remembered associations are kept; only verified sessions can open.`));
+      detailsBody.append(element("p", `${messages[result.discovery]} Remembered associations are kept; only verified sessions can open.`));
     }
-    showRows("Remembered for this plan", result.remembered, "No remembered sessions.");
-    if (result.discovery === "unit_missing" || result.discovery === "provider_unavailable") return;
-    showRows("Other Learning Path links", result.candidates, page > 0 ? "No linked sessions on this page." : "No other sessions are linked to this unit.");
-    if (page > 0 || result.total > SESSION_PAGE_SIZE) {
+    renderMetadata("Remembered for this plan", result.remembered, "No remembered sessions.");
+    const showCandidates = result.discovery !== "unit_missing" && result.discovery !== "provider_unavailable";
+    const actions = element("ul");
+    appendActions(actions, result.remembered);
+    if (showCandidates) {
+      renderMetadata("Other Learning Path links", result.candidates,
+        page > 0 ? "No linked sessions on this page." : "No other sessions are linked to this unit.", result.total);
+      appendActions(actions, result.candidates);
+      if (page > 0 || result.total > SESSION_PAGE_SIZE) {
+        const first = page + 1;
+        const last = page + result.candidates.length;
+        const showing = last > first ? `Showing ${first}–${last}` : `Showing ${first}`;
+        detailsBody.append(element("p", result.candidates.length > 0
+          ? `${showing} of ${result.total} other links.`
+          : `No linked sessions on this page. ${result.total} other links total.`));
+      }
+    }
+    if (actions.childElementCount > 0) {
+      actionRows.append(element("h5", "Session actions"), actions);
+    }
+    if (showCandidates && (page > 0 || result.total > SESSION_PAGE_SIZE)) {
       const pager = element("div");
       const previous = button("Previous session page", () => { void load(Math.max(0, page - SESSION_PAGE_SIZE)); });
       const next = button("Next session page", () => { void load(page + SESSION_PAGE_SIZE); });
       previous.disabled = page === 0;
       next.disabled = page + SESSION_PAGE_SIZE >= result.total;
-      pager.append(previous, next, element("span", `${result.total} other links`));
-      rows.append(pager);
+      pager.append(previous, next);
+      actionRows.append(pager);
     }
   }
 
   async function read(page: number): Promise<boolean> {
+    actionRows.replaceChildren();
+    detailsBody.replaceChildren();
     const result = await call({ kind: "list", planId, offset: page });
     if (!live()) return false;
     if (result.status !== "list") {
-      rows.replaceChildren();
       status.textContent = messages[result.status === "open" ? "unavailable" : result.status];
       return false;
     }
@@ -120,9 +174,8 @@ export function sessionPanel(ctx: PluginFrontendContext, document: Document, pla
   }
 
   async function load(page: number): Promise<void> {
-    const restoreFocus = rows.contains(document.activeElement);
+    const restoreFocus = actionRows.contains(document.activeElement);
     await run("Checking linked sessions…", async () => {
-      rows.replaceChildren();
       if (await read(page)) status.textContent = "Session links checked.";
     });
     if (restoreFocus && live()) discover.focus();
