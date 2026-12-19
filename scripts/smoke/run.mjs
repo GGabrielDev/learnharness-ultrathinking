@@ -9,6 +9,9 @@ import { activate } from "../../src/backend.ts";
 import { BROWSER_OPERATION } from "../../src/browser.ts";
 import { DIAGNOSTICS_OPERATION } from "../../src/diagnostics.ts";
 import { DIRECT_OPERATION, newTask } from "../../src/direct-practice.ts";
+import {
+  EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_EXPORT_VERSION, EXPERIMENT_OPERATION, EXPERIMENT_SCHEMA_VERSION,
+} from "../../src/experiments.ts";
 import { EXCERPT_OPERATION, EXCERPT_PROVENANCE } from "../../src/excerpts.ts";
 import { PRACTICE_OPERATION } from "../../src/practice.ts";
 import { SESSION_PLAN_OPERATION } from "../../src/session-companion.ts";
@@ -159,12 +162,131 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const artifactKey = { planId, id: artifact.artifact.id };
   assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
   assert.deepEqual(call(PRACTICE_OPERATION, { kind: "get", id: planId }), updated);
+  const experimentCall = (input) => call(EXPERIMENT_OPERATION, input);
+  const planFileBeforeExperiments = fs.readFileSync(path.join(pluginData, "plans", `${planId}.json`), "utf8");
+  assert.deepEqual(experimentCall({ kind: "list", planId }), { status: "list", revision: 0, experiments: [] });
+  assert.deepEqual(experimentCall({ kind: "create", planId, planRevision: updated.plan.revision, revision: 0, question: " " }), { status: "invalid" });
+  const experimentCreated = experimentCall({ kind: "create", planId, planRevision: updated.plan.revision, revision: 0,
+    question: "Does retrieval reduce missed steps?" });
+  assert.equal(experimentCreated.status, "experiment");
+  const experimentId = experimentCreated.experiment.id;
+  const experimentBegin = experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 1,
+    experimentId, phase: "before", method: "retrieval", confidence: 70 });
+  assert.equal(experimentBegin.status, "experiment");
+  const experimentAttemptId = experimentBegin.experiment.attempts[0].id;
+  assert.equal(experimentBegin.experiment.attempts[0].confidenceBefore, 70);
+  const experimentTaskContext = { objective: updated.plan.objective, evidenceRequirements: updated.plan.evidence };
+  assert.deepEqual(experimentBegin.experiment.attempts[0].taskContext, experimentTaskContext);
+  assert.equal("independentEvidence" in experimentBegin.experiment.attempts[0], false);
+  const experimentBeforeExternal = { provenance: "environment", attribution: "Synthetic answer key", observation: "Four of six answers matched." };
+  const experimentFile = path.join(pluginData, "experiments", `${planId}.json`);
+  const experimentPendingBytes = fs.readFileSync(experimentFile, "utf8");
+  assert.equal(JSON.parse(experimentPendingBytes).schemaVersion, EXPERIMENT_SCHEMA_VERSION);
+  assert.equal(JSON.parse(experimentPendingBytes).pathId, pathId);
+  assert.equal(JSON.parse(experimentPendingBytes).nodeId, node.id);
+  assert.deepEqual(JSON.parse(experimentPendingBytes).experiments[0].attempts[0].taskContext, experimentTaskContext);
+  assert.doesNotMatch(experimentPendingBytes, /performanceEvidence|errorCategories|independentEvidence|reflection/);
+  assert.deepEqual(experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 2,
+    experimentId, phase: "after", method: "drill", confidence: 90 }), { status: "conflict" });
+  assert.deepEqual(experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 2,
+    experimentId, attemptId: experimentAttemptId, performanceEvidence: "Synthetic account.",
+    errorCategories: [], independentEvidence: { provenance: "ai", attribution: "Synthetic AI", observation: "Try again." },
+    feedback: [], reflection: "Synthetic reflection." }), { status: "invalid" });
+  assert.equal(fs.readFileSync(experimentFile, "utf8"), experimentPendingBytes,
+    "AI provenance cannot be stored as independent performance evidence");
+  const experimentFeedback = [
+    { provenance: "human", attribution: "Synthetic peer", text: "The second explanation was clearer." },
+    { provenance: "environment", attribution: "Synthetic answer key", text: "One answer did not match." },
+    { provenance: "audience", attribution: "Synthetic learner", text: "Needed a worked example." },
+    { provenance: "ai", attribution: "Synthetic AI note", text: "Show the intermediate step." },
+  ];
+  const experimentCompleted = experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 2,
+    experimentId, attemptId: experimentAttemptId, performanceEvidence: "Checked six answers against the answer key.",
+    errorCategories: ["Step missed"], independentEvidence: experimentBeforeExternal,
+    feedback: experimentFeedback, reflection: "The same step was missed." });
+  assert.equal(experimentCompleted.status, "experiment");
+  assert.equal(experimentCompleted.experiment.attempts[0].confidenceBefore, 70);
+  assert.deepEqual(experimentCompleted.experiment.attempts[0].taskContext, experimentTaskContext);
+  assert.deepEqual(experimentCompleted.experiment.attempts[0].independentEvidence, experimentBeforeExternal);
+  assert.deepEqual(experimentCompleted.experiment.attempts[0].feedback.map(({ provenance }) => provenance),
+    ["human", "environment", "audience", "ai"]);
+  const experimentBeginAfter = experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 3,
+    experimentId, phase: "after", method: "drill", confidence: 90 });
+  assert.equal(experimentBeginAfter.status, "experiment");
+  const experimentAfterExternal = { provenance: "human", attribution: "Synthetic observer", observation: "Solved five problems unaided." };
+  const completedAfter = experimentCall({ kind: "complete", planId, planRevision: updated.plan.revision, revision: 4,
+    experimentId, attemptId: experimentBeginAfter.experiment.attempts[0].id, performanceEvidence: "Solved five new problems.",
+    errorCategories: ["step missed", "Sign error"], independentEvidence: experimentAfterExternal,
+    feedback: [{ provenance: "ai", attribution: "Synthetic AI note", text: "Try a worked example." }],
+    reflection: "The intervention seemed easier on new problems." });
+  assert.equal(completedAfter.status, "experiment");
+  assert.deepEqual(completedAfter.experiment.attempts.map(({ status, phase }) => [status, phase]),
+    [["completed", "after"], ["completed", "before"]]);
+  assert.deepEqual(completedAfter.experiment.attempts.map(({ taskContext }) => taskContext),
+    [experimentTaskContext, experimentTaskContext]);
+  assert.deepEqual(completedAfter.experiment.attempts.map(({ independentEvidence }) => independentEvidence),
+    [experimentAfterExternal, experimentBeforeExternal]);
+  const experimentBytes = fs.readFileSync(experimentFile, "utf8");
+  assert.equal(fs.readFileSync(pathFile, "utf8"), pathBytes);
+  assert.equal(fs.readFileSync(path.join(pluginData, "plans", `${planId}.json`), "utf8"), planFileBeforeExperiments);
+  const experimentComparison = experimentCall({ kind: "compare", filters: EMPTY_EXPERIMENT_FILTERS });
+  assert.equal(experimentComparison.status, "comparison");
+  assert.equal(experimentComparison.comparison.attemptCount, 2);
+  assert.deepEqual(experimentComparison.comparison.phases, { before: 1, after: 1 });
+  assert.deepEqual(experimentComparison.comparison.errorCategories,
+    [{ category: "step missed", before: 1, after: 1 }, { category: "sign error", before: 0, after: 1 }]);
+  assert.equal(experimentComparison.comparison.confidence.before.latest.value, 70);
+  assert.equal(experimentComparison.comparison.confidence.after.latest.value, 90);
+  assert.deepEqual(experimentComparison.comparison.feedback.counts, { ai: 2, environment: 1, human: 1, audience: 1 });
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(experimentComparison.comparison.independentEvidence.itemsTruncated, false);
+  assert.deepEqual(experimentComparison.comparison.independentEvidence.items.map(({ phase, confidenceBefore, provenance, observation }) =>
+    ({ phase, confidenceBefore, provenance, observation })), [
+    { phase: "after", confidenceBefore: 90, provenance: "human", observation: "Solved five problems unaided." },
+    { phase: "before", confidenceBefore: 70, provenance: "environment", observation: "Four of six answers matched." },
+  ]);
+  const experimentSliced = experimentCall({ kind: "compare", filters: { method: "drill", provenance: "ai", unit: null } });
+  assert.equal(experimentSliced.comparison.attemptCount, 1);
+  assert.deepEqual(experimentSliced.comparison.phases, { before: 0, after: 1 });
+  assert.deepEqual(experimentSliced.comparison.independentEvidence.before, { recorded: 0, notRecorded: 0 });
+  assert.deepEqual(experimentSliced.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(experimentSliced.comparison.independentEvidence.items.length, 1);
+  const experimentExport = experimentCall({ kind: "export", planId, experimentId });
+  assert.equal(experimentExport.status, "export");
+  assert.equal(experimentExport.bytes, Buffer.byteLength(experimentExport.content, "utf8"));
+  const exportedExperiment = JSON.parse(experimentExport.content);
+  assert.equal(exportedExperiment.format, "ultrathinking.experiment-export");
+  assert.equal(exportedExperiment.formatVersion, EXPERIMENT_EXPORT_VERSION);
+  assert.equal(exportedExperiment.source.recordSchemaVersion, EXPERIMENT_SCHEMA_VERSION);
+  assert.equal(exportedExperiment.experiment.attempts.length, 2);
+  assert.deepEqual(exportedExperiment.experiment.attempts.map(({ taskContext }) => taskContext),
+    [experimentTaskContext, experimentTaskContext]);
+  assert.deepEqual(exportedExperiment.experiment.attempts.map(({ independentEvidence }) => independentEvidence),
+    [experimentAfterExternal, experimentBeforeExternal]);
+  assert.equal(exportedExperiment.comparison.attemptCount, 2);
+  assert.deepEqual(exportedExperiment.comparison.independentEvidence.before, { recorded: 1, notRecorded: 0 });
+  assert.deepEqual(exportedExperiment.comparison.independentEvidence.after, { recorded: 1, notRecorded: 0 });
+  assert.equal(exportedExperiment.comparison.independentEvidence.items.length, 2);
+  dispose(); dispose = activate(context);
+  const replayedExperiment = experimentCall({ kind: "get", planId, experimentId });
+  assert.equal(replayedExperiment.status, "experiment");
+  assert.equal(replayedExperiment.experiment.attempts.length, 2);
   fs.rmSync(learningData, { recursive: true, force: true }); dispose(); dispose = activate(context);
   nativeSessions = [{ id: "smoke-chat", kind: "teach" }];
   assert.equal(direct({ kind: "list" }).entries.length, 1);
   assert.deepEqual(direct({ kind: "get", id: submitted.attempt.id }), submitted);
   assert.deepEqual(direct({ ...checklist, revision: 2 }), { status: "provider_unavailable" });
   assert.equal(fs.readFileSync(directFile, "utf8"), directBytes);
+  assert.equal(experimentCall({ kind: "list", planId }).status, "list");
+  assert.deepEqual(experimentCall({ kind: "get", planId, experimentId }), replayedExperiment);
+  assert.equal(experimentCall({ kind: "export", planId, experimentId }).content, experimentExport.content);
+  assert.equal(experimentCall({ kind: "compare", filters: EMPTY_EXPERIMENT_FILTERS }).comparison.attemptCount, 2);
+  assert.equal(experimentCall({ kind: "create", planId, planRevision: updated.plan.revision, revision: 5, question: "Offline test" }).status,
+    "provider_unavailable");
+  assert.equal(experimentCall({ kind: "begin", planId, planRevision: updated.plan.revision, revision: 5,
+    experimentId, phase: "before", method: "retrieval", confidence: 50 }).status, "provider_unavailable");
+  assert.equal(fs.readFileSync(experimentFile, "utf8"), experimentBytes);
   const offlineCompanion = call(SESSION_PLAN_OPERATION, { kind: "resolve", chatId: "smoke-chat", sessionKind: "teaching" });
   assert.equal(offlineCompanion.status, "resolved");
   assert.equal(offlineCompanion.state, "provider_unavailable");
@@ -234,7 +356,7 @@ const fields = { objective: "Synthetic objective", method: "retrieval", attemptS
   const planFile = path.join(pluginData, "plans", `${created.plan.id}.json`);
   fs.writeFileSync(planFile, "{"); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "corrupt");
   fs.writeFileSync(planFile, JSON.stringify({ schemaVersion: 2 })); assert.equal(call(PRACTICE_OPERATION, { kind: "get", id: created.plan.id }).status, "incompatible");
-  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart", "m5.5-session-plan-resolution-explicit-tutor-excerpts-offline-restart-corrupt-newer", "m6-direct-checklist-transfer-feedback-revalidation-offline-restart"] }, null, 2));
+  console.log(JSON.stringify({ mode: "fixture", status: "passed", checks: ["m0-diagnostics", "m1-browser-projection", "m2-practice-create-update-restart-offline-corrupt-newer", "m3-retrieval-submission-gate-feedback-offline-restart", "m4-session-discovery-revalidation-offline-restart", "m5-artifact-revalidation-separate-evidence-feedback-offline-restart", "m5.5-session-plan-resolution-explicit-tutor-excerpts-offline-restart-corrupt-newer", "m6-direct-checklist-transfer-feedback-revalidation-offline-restart", "m7-experiment-confidence-before-feedback-comparison-export-offline-restart"] }, null, 2));
 } finally {
   try { controller?.abort(); } finally {
     try { dispose?.(); } finally { fs.rmSync(temp, { recursive: true, force: true }); }

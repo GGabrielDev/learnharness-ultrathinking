@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M6 backend smoke test:
+Run the deterministic M0–M7 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -44,6 +44,27 @@ and the checked-in synthetic Velora fixture. It asserts:
   missing native session, then reads offline and refuses an offline write.
   The UI tests use SDK doubles for controlled widgets, disclosure gating,
   resync, draft restoration and disposal.
+- M7 experiments reject blank questions, create a versioned per-plan journal,
+  save a pending attempt containing pre-feedback confidence and an objective
+  and evidence-requirements snapshot from the authoritative plan without
+  accepting independent evidence yet, reject a second pending attempt, then
+  complete attempts with separate learner performance evidence, optional
+  attributed external-source independent evidence (human, environment or
+  audience only; AI rejected without writing), error categories, feedback provenance and
+  reflection. They verify before/after comparison counts, confidence-aligned
+  independent-evidence counts and listed observations, bounded filters that
+  apply to feedback provenance rather than independent evidence, deterministic
+  export preserving task snapshots and independent evidence, restart
+  persistence, offline reads/export, an unchanged Learning Path, and offline
+  write refusal. Saved-plan UI, host-controlled confidence/segmented widgets,
+  metric popover, independent-evidence draft retention and capture, source
+  badges and observation disclosures, queued authoritative reloads after
+  resync during active loads or saves, stale-response prevention and disposal
+  are covered by SDK-double tests, not a live host or browser. Plan-edit
+  snapshot preservation, schema-v1/v2 legacy normalization without backfilling
+  independent evidence, malformed or oversize evidence rejection, bounded
+  observation excerpts and truncation, and corrupted snapshot rejection are
+  covered by unit tests.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass
@@ -52,8 +73,8 @@ is a deterministic fixture/API result, **not** a live LearnHarness result.
 ## Explicit real-host boundary
 
 The [explicit browser adapter](README-real.md) requires a caller-supplied
-synthetic instance and covers M0–M4 only. It does not exercise M6. No shared
-host or live browser is used by the fixture check.
+synthetic instance and covers M0–M4 only. It does not exercise M5.5, M6 or M7.
+No shared host or live browser is used by the fixture check.
 
 ## Evidence and CI
 

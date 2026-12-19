@@ -42,8 +42,8 @@ test("vendored SDK declarations and peer dependency pins match the 0.9.0 bundle"
     "PluginSidePanelRegistration", "surfaceTarget",
   ]) assert.ok(plugins.includes(contract), `vendored plugins.d.ts is missing ${contract}`);
   for (const contract of [
-    "mountButton", "mountBadge", "mountSelect", "mountInput", "mountTextarea", "mountCheckbox",
-    "mountDisclosure", "mountMarkdown", "highlightCode", "openPopover",
+    "mountButton", "mountBadge", "mountSelect", "mountSegmentedControl", "mountInput", "mountTextarea", "mountCheckbox",
+    "mountConfidencePicker", "mountConfidenceReadout", "mountDisclosure", "mountMarkdown", "highlightCode", "openPopover",
   ]) assert.ok(ui.includes(contract), `vendored plugin-ui.d.ts is missing ${contract}`);
   assert.ok(!read("package-lock.json").includes("pi-agent-core-1.5.2.tgz"), "lockfile still pins old SDK peer");
 });

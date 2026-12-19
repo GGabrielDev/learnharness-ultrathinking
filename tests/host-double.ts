@@ -1,9 +1,9 @@
 /** Minimal host-UI double for panel tests. It renders ordinary DOM controls so
  * tests exercise the same public ctx.ui methods and signal scope as a host. */
 import type {
-  PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
-  PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps, PluginMarkdownProps, PluginPopoverProps,
-  PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetOptions,
+  PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginConfidencePickerProps, PluginConfidenceReadoutProps,
+  PluginDisclosureProps, PluginFocusableWidgetHandle, PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps,
+  PluginMarkdownProps, PluginPopoverProps, PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetOptions,
 } from "learnharness-plugin-api";
 
 export interface HostWidgetRecord {
@@ -66,6 +66,42 @@ export function createHostUiDouble(document: Document): HostUiDouble {
     return handle;
   }
 
+  function mountSelectControl(
+    method: string, container: HTMLElement, props: PluginSelectProps, options: PluginWidgetOptions,
+  ): PluginFocusableWidgetHandle<PluginSelectProps> {
+    const element = document.createElement("select");
+    let locked = false;
+    const bind: Bind<PluginSelectProps> = (el, current, active) => {
+      el.addEventListener("change", () => {
+        if (!active() || locked) return;
+        const value = current();
+        if (value.disabled) return;
+        void value.onChange((el as HTMLSelectElement).value);
+      });
+    };
+    const apply = (el: HTMLElement, value: PluginSelectProps) => {
+      const select = el as HTMLSelectElement;
+      const values = value.options.map((option) => option.value);
+      if (new Set(values).size !== values.length) throw new Error(`Duplicate select option values for ${value.label}`);
+      if (!values.includes(value.value)) throw new Error(`Controlled select value "${value.value}" is missing from options for ${value.label}`);
+      locked = true;
+      try {
+        select.replaceChildren(...value.options.map((option) => {
+          const node = document.createElement("option");
+          node.value = option.value;
+          node.textContent = option.label;
+          node.disabled = option.disabled === true;
+          node.selected = option.value === value.value;
+          return node;
+        }));
+        select.disabled = value.disabled === true;
+        select.setAttribute("aria-label", value.label);
+        select.className = method === "mountSegmentedControl" ? "host-segmented-control" : "host-select";
+      } finally { locked = false; }
+    };
+    return construct(method, container, props, options, element, bind, apply);
+  }
+
   const ui = {
     mountButton(container: HTMLElement, props: PluginButtonProps, options: PluginWidgetOptions) {
       const element = document.createElement("button");
@@ -91,36 +127,48 @@ export function createHostUiDouble(document: Document): HostUiDouble {
       });
     },
     mountSelect(container: HTMLElement, props: PluginSelectProps, options: PluginWidgetOptions) {
+      return mountSelectControl("mountSelect", container, props, options);
+    },
+    mountSegmentedControl(container: HTMLElement, props: PluginSelectProps, options: PluginWidgetOptions) {
+      return mountSelectControl("mountSegmentedControl", container, props, options);
+    },
+    mountConfidencePicker(container: HTMLElement, props: PluginConfidencePickerProps, options: PluginWidgetOptions) {
       const element = document.createElement("select");
-      let locked = false;
-      const bind: Bind<PluginSelectProps> = (el, current, active) => {
+      element.className = "host-confidence-picker";
+      const stops = [0, 30, 50, 70, 90, 100] as const;
+      return construct("mountConfidencePicker", container, props, options, element, (el, current, active) => {
         el.addEventListener("change", () => {
-          if (!active() || locked) return;
+          if (!active()) return;
           const value = current();
           if (value.disabled) return;
-          void value.onChange((el as HTMLSelectElement).value);
+          const parsed = Number((el as HTMLSelectElement).value);
+          if (!stops.includes(parsed as (typeof stops)[number])) return;
+          void value.onChange(parsed as (typeof stops)[number]);
         });
-      };
-      const apply = (el: HTMLElement, value: PluginSelectProps) => {
+      }, (el, value) => {
         const select = el as HTMLSelectElement;
-        const values = value.options.map((option) => option.value);
-        if (new Set(values).size !== values.length) throw new Error(`Duplicate select option values for ${value.label}`);
-        if (!values.includes(value.value)) throw new Error(`Controlled select value "${value.value}" is missing from options for ${value.label}`);
-        locked = true;
-        try {
-          select.replaceChildren(...value.options.map((option) => {
-            const node = document.createElement("option");
-            node.value = option.value;
-            node.textContent = option.label;
-            node.disabled = option.disabled === true;
-            node.selected = option.value === value.value;
-            return node;
-          }));
-          select.disabled = value.disabled === true;
-          select.setAttribute("aria-label", value.label);
-        } finally { locked = false; }
-      };
-      return construct("mountSelect", container, props, options, element, bind, apply);
+        select.replaceChildren(...stops.map((stop) => {
+          const node = document.createElement("option");
+          node.value = String(stop);
+          node.textContent = String(stop);
+          node.selected = stop === value.value;
+          return node;
+        }));
+        select.disabled = value.disabled === true;
+        select.setAttribute("aria-label", value.label);
+      });
+    },
+    mountConfidenceReadout(container: HTMLElement, props: PluginConfidenceReadoutProps, options: PluginWidgetOptions) {
+      const element = document.createElement("span");
+      element.className = "host-confidence-readout";
+      return construct("mountConfidenceReadout", container, props, options, element, () => {}, (el, value) => {
+        if (!Number.isFinite(value.value) || value.value < 0 || value.value > 100) {
+          throw new Error("Confidence readout requires a finite percentage from 0 to 100.");
+        }
+        el.setAttribute("aria-label", value.label);
+        el.setAttribute("data-value", String(value.value));
+        el.textContent = `${value.value}%`;
+      });
     },
     mountInput(container: HTMLElement, props: PluginInputProps, options: PluginWidgetOptions) {
       const element = document.createElement("input");
@@ -138,10 +186,14 @@ export function createHostUiDouble(document: Document): HostUiDouble {
         input.disabled = value.disabled === true;
         input.readOnly = value.readOnly === true;
         input.setAttribute("aria-label", value.label);
-        if (value.placeholder !== undefined) input.placeholder = value.placeholder; else input.removeAttribute("placeholder");
-        if (value.min !== undefined) input.min = String(value.min); else input.removeAttribute("min");
-        if (value.max !== undefined) input.max = String(value.max); else input.removeAttribute("max");
-        if (value.step !== undefined) input.step = String(value.step); else input.removeAttribute("step");
+        if (value.placeholder === undefined) input.removeAttribute("placeholder");
+        else input.placeholder = value.placeholder;
+        if (value.min === undefined) input.removeAttribute("min");
+        else input.min = String(value.min);
+        if (value.max === undefined) input.removeAttribute("max");
+        else input.max = String(value.max);
+        if (value.step === undefined) input.removeAttribute("step");
+        else input.step = String(value.step);
       });
     },
     mountTextarea(container: HTMLElement, props: PluginTextareaProps, options: PluginWidgetOptions) {
@@ -160,7 +212,8 @@ export function createHostUiDouble(document: Document): HostUiDouble {
         textarea.readOnly = value.readOnly === true;
         if (value.rows !== undefined) textarea.rows = value.rows;
         textarea.setAttribute("aria-label", value.label);
-        if (value.placeholder !== undefined) textarea.placeholder = value.placeholder; else textarea.removeAttribute("placeholder");
+        if (value.placeholder === undefined) textarea.removeAttribute("placeholder");
+        else textarea.placeholder = value.placeholder;
       });
     },
     mountCheckbox(container: HTMLElement, props: PluginCheckboxProps, options: PluginWidgetOptions) {

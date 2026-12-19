@@ -40,3 +40,35 @@
 .ultrathinking-direct-feedback { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
 .ultrathinking-direct input:not([type="checkbox"]) { inline-size: 100%; min-inline-size: 0; box-sizing: border-box; }
 .ultrathinking-direct input:focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 2px; }
+
+.ultrathinking-experiments { min-inline-size: 0; overflow-wrap: anywhere; }
+.ultrathinking-experiments :is(h4, h5, h6, p) { margin-block: 0.5rem 0.25rem; }
+.ultrathinking-experiments h5 { font-size: 1rem; font-weight: 600; }
+.ultrathinking-experiments h6 { font-size: 0.9rem; font-weight: 600; }
+.ultrathinking-experiments-toolbar, .ultrathinking-experiment-filters, .ultrathinking-experiment-badges {
+  display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; margin-block: 0.5rem;
+}
+.ultrathinking-experiments-toolbar > *, .ultrathinking-experiment-filters > * { min-inline-size: 0; max-inline-size: 100%; }
+.ultrathinking-experiments input, .ultrathinking-experiments select, .ultrathinking-experiments textarea {
+  inline-size: 100%; min-inline-size: 0; box-sizing: border-box;
+}
+.ultrathinking-experiments :is(input, select, textarea):focus-visible { outline: 2px solid var(--ring, Highlight); outline-offset: 2px; }
+.ultrathinking-experiments :is(input, select, textarea):disabled { opacity: 0.55; }
+.ultrathinking-experiment-list { padding-inline-start: 0; list-style: none; }
+.ultrathinking-experiment-list li { margin-block: 0.25rem; }
+.ultrathinking-experiment-form { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
+.ultrathinking-experiment-feedback { border-inline-start: 2px solid var(--border, currentColor); padding-inline-start: 0.75rem; margin-block: 0.75rem; }
+.ultrathinking-experiment-independent-evidence { border: 1px dashed var(--border, currentColor); border-radius: 0.375rem; padding: 0.5rem 0.75rem; margin-block: 0.75rem; }
+.ultrathinking-experiment-phases {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.75rem; margin-block: 0.75rem;
+}
+.ultrathinking-experiment-phases > section { border: 1px solid var(--border, currentColor); border-radius: 0.375rem; padding: 0.5rem 0.75rem; min-inline-size: 0; }
+.ultrathinking-experiment-table { inline-size: 100%; border-collapse: collapse; margin-block: 0.5rem; }
+.ultrathinking-experiment-table :is(th, td) { border: 1px solid var(--border, currentColor); padding: 0.25rem 0.5rem; text-align: start; vertical-align: top; }
+.ultrathinking-experiment-table th { font-weight: 600; }
+.ultrathinking-experiment-popover { max-inline-size: 32rem; }
+.ultrathinking-experiment-popover ul { padding-inline-start: 1.25rem; list-style: disc; }
+.ultrathinking-experiment-popover li { margin-block: 0.25rem; }
+@media (prefers-reduced-motion: reduce) {
+  .ultrathinking-experiments * { scroll-behavior: auto; transition: none; animation: none; }
+}

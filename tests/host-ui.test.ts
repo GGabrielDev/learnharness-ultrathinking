@@ -26,6 +26,29 @@ test("highlightCode wrapper passes a per-mount-scoped signal", async () => {
   assert.equal(host.calls.length, 1);
 });
 
+test("experiment widgets are scoped to the per-mount signal and disposed with the scope", () => {
+  const { document } = parseHTML("<main></main>");
+  const host = createHostUiDouble(document as unknown as Document);
+  const mount = new AbortController();
+  const scope = createHostUi(host.ui, mount.signal);
+  const container = document.createElement("div") as unknown as HTMLElement;
+  const segmented = scope.segmentedControl(container, {
+    label: "Phase filter", value: "before",
+    options: [{ value: "before", label: "Before" }, { value: "after", label: "After" }],
+    onChange() {},
+  });
+  scope.confidencePicker(container, { label: "Pre-feedback confidence", value: 50, onChange() {} });
+  scope.confidenceReadout(container, { label: "Stored confidence", value: 70 });
+  const records = host.calls.slice(-3);
+  assert.deepEqual(records.map(({ method }) => method), ["mountSegmentedControl", "mountConfidencePicker", "mountConfidenceReadout"]);
+  assert.ok(records.every(({ signal }) => signal === mount.signal));
+  scope.dispose();
+  assert.ok(records.every(({ disposed }) => disposed));
+  segmented.update({ disabled: true });
+  assert.equal((records[0]!.props as { disabled?: boolean }).disabled, undefined, "disposed handles ignore updates");
+  assert.equal(host.calls.length, 3);
+});
+
 test("scope disposal aborts highlightCode and prevents later host work", async () => {
   const { document } = parseHTML("<main></main>");
   const host = createHostUiDouble(document as unknown as Document);
