@@ -7,6 +7,7 @@ import type { AttemptRequest, AttemptResult, PracticeAttempt } from "../src/atte
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
 import { mountPracticePlans } from "../src/practice-view.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const plan: PracticePlan = {
   id: "f0c5196b-d169-4969-a57f-e283fb62f213", schemaVersion: 1, revision: 2,
@@ -67,6 +68,7 @@ test("saved-plan UI generates only on click, requires an answer and evidence, th
     assert.deepEqual(calls, [{ kind: "generate", planId: plan.id, revision: plan.revision, format: "free_recall", count: 1 }]);
     assert.match(panel.textContent ?? "", /Write what you remember/);
     assert.doesNotMatch(panel.textContent ?? "", /Template feedback|verify the assumptions/);
+    assertPanes(panel);
     const form = panel.querySelector("form")!;
     const [answer, evidence] = form.querySelectorAll("textarea");
     assert.ok(answer && evidence);
@@ -79,10 +81,12 @@ test("saved-plan UI generates only on click, requires an answer and evidence, th
     assert.deepEqual(calls[1], { kind: "submit", planId: plan.id, id: pending.id, answers: completed.answers, evidence: completed.evidence });
     assert.equal(calls.length, 2);
     assert.match(panel.textContent ?? "", /A written example.*verify the assumptions/);
+    assertPanes(panel);
     button("View saved attempts").click(); await tick();
     button("Free recall · submitted").click(); await tick();
     assert.deepEqual(calls.map((request) => request.kind), ["generate", "submit", "list", "get"]);
     assert.match(panel.textContent ?? "", /One answer/);
+    assertPanes(panel);
   } finally { unmount(); }
 });
 

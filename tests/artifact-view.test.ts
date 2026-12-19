@@ -7,6 +7,7 @@ import type { Artifact, ArtifactRequest, ArtifactResult } from "../src/artifacts
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
 import { mountPracticePlans } from "../src/practice-view.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const now = "2026-01-15T10:00:00.000Z";
 const plan: PracticePlan = { id: "f0c5196b-d169-4969-a57f-e283fb62f213", schemaVersion: 1, revision: 2,
@@ -76,15 +77,22 @@ test("saved-plan UI separates artifact evidence, manually attributed feedback, a
     switch (request.kind) {
       case "list": return { status: "list", entries: [{ status: "artifact", summary: { id: artifact.id, title: artifact.title, createdAt: now } }] };
       case "submit": case "get": return detail;
-      case "manual": return detail = { ...detail, feedback: { status: "ready", entries: [human] } };
+      case "manual":
+        detail = { ...detail, feedback: { status: "ready", entries: [human] } };
+        return detail;
       case "model": return { status: "model", model };
-      case "critique": return detail = { ...detail, feedback: { status: "ready", entries: [human, ai] } };
-      case "interpret": return detail = { ...detail, feedback: { status: "ready", entries: [human, { ...ai, interpretation: request.interpretation }] } };
+      case "critique":
+        detail = { ...detail, feedback: { status: "ready", entries: [human, ai] } };
+        return detail;
+      case "interpret":
+        detail = { ...detail, feedback: { status: "ready", entries: [human, { ...ai, interpretation: request.interpretation }] } };
+        return detail;
     }
   });
   try {
     assert.deepEqual(ui.calls, []);
     assert.match(ui.panel.textContent ?? "", /Neither AI critique nor recorded feedback verifies performance or mastery/);
+    assertPanes(ui.panel);
     await ui.click("New text artifact");
     const submission = ui.form("Submission");
     const [title, text, evidence] = submission.querySelectorAll("textarea");
@@ -98,6 +106,7 @@ test("saved-plan UI separates artifact evidence, manually attributed feedback, a
     assert.deepEqual(ui.calls, [{ kind: "submit", planId: plan.id, revision: plan.revision, title: artifact.title, text: artifact.text, evidence: artifact.evidence }]);
     assert.equal(ui.panel.querySelector("pre")?.textContent, artifact.text);
     assert.equal(ui.panel.querySelector("script"), null);
+    assertPanes(ui.panel);
     assert.match(ui.panel.textContent ?? "", /Learner-reported evidence.*I tested one input/);
     assert.ok(ui.panel.textContent?.includes(CRITIQUE_RUBRIC.text));
     assert.equal(ui.findButton("Request AI critique"), undefined);
@@ -135,6 +144,7 @@ test("saved-plan UI separates artifact evidence, manually attributed feedback, a
     await ui.click(artifact.title);
     assert.match(ui.panel.textContent ?? "", /Learner interpretation: I will check that claim myself/);
     assert.doesNotMatch(ui.panel.textContent ?? "", /Review pending/);
+    assertPanes(ui.panel);
     assert.deepEqual(ui.calls.map(({ kind }) => kind), ["submit", "manual", "model", "critique", "interpret", "list", "get"]);
   } finally { ui.unmount(); }
 });
