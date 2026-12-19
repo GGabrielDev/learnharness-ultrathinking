@@ -13,6 +13,7 @@ import type {
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PracticePlan } from "../src/practice.ts";
 import { mountPracticePlans } from "../src/practice-view.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 async function flush(): Promise<void> { for (let index = 0; index < 5; index += 1) await tick(); }
@@ -173,11 +174,11 @@ function setupMock(options: MockOptions = {}) {
       result = { status: "list", revision, experiments: experiments.map(summarizeExperiment) };
     } else if (request.kind === "get") {
       const experiment = experiments.find(({ id }) => id === request.experimentId);
-      result = experiment ? experimentResult(experiment) : { status: "not_found" };
+      if (experiment) result = experimentResult(experiment);
+      else result = { status: "not_found" };
     } else if (request.kind === "export") {
       const experiment = experiments.find(({ id }) => id === request.experimentId);
-      if (!experiment) result = { status: "not_found" };
-      else {
+      if (experiment) {
         const content = `${JSON.stringify(buildExperimentExport({
           planId: plan.id, pathId: plan.pathId, nodeId: plan.nodeId, unitTitle: plan.unitTitle, experiment,
         }), null, 2)}\n`;
@@ -185,7 +186,7 @@ function setupMock(options: MockOptions = {}) {
           status: "export", filename: `ultrathinking-experiment-${experiment.id}.json`, mediaType: "application/json",
           content, bytes: Buffer.byteLength(content, "utf8"),
         };
-      }
+      } else result = { status: "not_found" };
     } else if (request.planRevision !== plan.revision || request.revision !== revision) {
       result = { status: "conflict" };
     } else if (request.kind === "create") {
@@ -195,52 +196,57 @@ function setupMock(options: MockOptions = {}) {
       result = experimentResult(experiment);
     } else if (request.kind === "begin") {
       const index = experiments.findIndex(({ id }) => id === request.experimentId);
-      if (index < 0) result = { status: "not_found" };
-      else if (experiments[index]!.attempts.some(({ status }) => status === "pending")) result = { status: "conflict" };
-      else {
-        experiments[index] = {
-          ...experiments[index]!,
-          attempts: [{
-            id: nextId(), status: "pending", phase: request.phase, method: request.method,
-            confidenceBefore: request.confidence, startedAt: nextTimestamp(), planRevision: request.planRevision,
-            taskContext: { objective: plan.objective, evidenceRequirements: plan.evidence },
-          }, ...experiments[index]!.attempts],
-        };
-        revision += 1;
-        result = experimentResult(experiments[index]!);
-      }
+      const target = experiments[index];
+      if (target) {
+        if (target.attempts.some(({ status }) => status === "pending")) result = { status: "conflict" };
+        else {
+          const updated: Experiment = {
+            ...target,
+            attempts: [{
+              id: nextId(), status: "pending", phase: request.phase, method: request.method,
+              confidenceBefore: request.confidence, startedAt: nextTimestamp(), planRevision: request.planRevision,
+              taskContext: { objective: plan.objective, evidenceRequirements: plan.evidence },
+            }, ...target.attempts],
+          };
+          experiments[index] = updated;
+          revision += 1;
+          result = experimentResult(updated);
+        }
+      } else result = { status: "not_found" };
     } else if (request.kind === "complete") {
       const experimentIndex = experiments.findIndex(({ id }) => id === request.experimentId);
       const experiment = experiments[experimentIndex];
       const attempt = experiment?.attempts.find(({ id }) => id === request.attemptId);
-      if (!experiment || !attempt) result = { status: "not_found" };
-      else if (attempt.status !== "pending") result = { status: "conflict" };
-      else {
-        const finished: CompletedExperimentAttempt = {
-          id: attempt.id, status: "completed", phase: attempt.phase, method: attempt.method,
-          confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt,
-          planRevision: attempt.planRevision, taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
-          completedAt: nextTimestamp(), performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
-          independentEvidence: request.independentEvidence ? { ...request.independentEvidence } : null,
-          feedback: request.feedback, reflection: request.reflection,
-        };
-        experiments[experimentIndex] = {
-          ...experiment, attempts: experiment.attempts.map((item) => item.id === attempt.id ? finished : item),
-        };
-        revision += 1;
-        result = experimentResult(experiments[experimentIndex]!);
-      }
+      if (experiment && attempt) {
+        if (attempt.status === "pending") {
+          const finished: CompletedExperimentAttempt = {
+            id: attempt.id, status: "completed", phase: attempt.phase, method: attempt.method,
+            confidenceBefore: attempt.confidenceBefore, startedAt: attempt.startedAt,
+            planRevision: attempt.planRevision, taskContext: attempt.taskContext ? { ...attempt.taskContext } : null,
+            completedAt: nextTimestamp(), performanceEvidence: request.performanceEvidence, errorCategories: request.errorCategories,
+            independentEvidence: request.independentEvidence ? { ...request.independentEvidence } : null,
+            feedback: request.feedback, reflection: request.reflection,
+          };
+          const updated: Experiment = {
+            ...experiment, attempts: experiment.attempts.map((item) => item.id === attempt.id ? finished : item),
+          };
+          experiments[experimentIndex] = updated;
+          revision += 1;
+          result = experimentResult(updated);
+        } else result = { status: "conflict" };
+      } else result = { status: "not_found" };
     } else {
       const experimentIndex = experiments.findIndex(({ id }) => id === request.experimentId);
       const experiment = experiments[experimentIndex];
       const attempt = experiment?.attempts.find(({ id }) => id === request.attemptId);
-      if (!experiment || !attempt) result = { status: "not_found" };
-      else if (attempt.status !== "pending") result = { status: "conflict" };
-      else {
-        experiments[experimentIndex] = { ...experiment, attempts: experiment.attempts.filter(({ id }) => id !== attempt.id) };
-        revision += 1;
-        result = experimentResult(experiments[experimentIndex]!);
-      }
+      if (experiment && attempt) {
+        if (attempt.status === "pending") {
+          const updated: Experiment = { ...experiment, attempts: experiment.attempts.filter(({ id }) => id !== attempt.id) };
+          experiments[experimentIndex] = updated;
+          revision += 1;
+          result = experimentResult(updated);
+        } else result = { status: "conflict" };
+      } else result = { status: "not_found" };
     }
     const queue = gates.get(request.kind);
     if (queue?.length) await queue.shift();
@@ -479,9 +485,10 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   await flush();
   const exportRequest = mock.experimentCalls.find(({ kind }) => kind === "export");
   assert.ok(exportRequest?.kind === "export");
-  const exportArea = field<HTMLTextAreaElement>(section, "Experiment export JSON");
-  assert.equal(exportArea.readOnly, true);
-  const exported = JSON.parse(exportArea.value) as {
+  const exportArea = field<HTMLElement>(section, "Experiment export JSON");
+  assert.equal(exportArea.tagName, "PRE");
+  assert.equal(exportArea.closest('[data-ultrathinking-pane="details"]') !== null, true, "export snapshot belongs in the static details pane");
+  const exported = JSON.parse(exportArea.textContent ?? "") as {
     format: string; formatVersion: number; source: { recordSchemaVersion: number };
     experiment: Experiment; comparison: {
       attemptCount: number;
@@ -520,6 +527,7 @@ test("saved-plan UI loads experiments lazily, captures confidence before complet
   assert.match(popover.textContent ?? "", /No average or score is calculated/i);
   assert.match(popover.textContent ?? "", /does not declare a universal winner or mastery/i);
   assert.ok(host.ui.calls.some(({ method }) => method === "openPopover"));
+  assertPanes(section);
   controller.abort();
   unmount();
   await flush();
@@ -1103,14 +1111,13 @@ test("reload blocks completion and discard fields through both phases without lo
 });
 
 test("comparison shows bounded independent-evidence observations with full before/after counts", async () => {
-  const manyAttempts = Array.from({ length: 25 }, (_, index) => completed(
-    aid(index + 1), index % 2 ? "after" : "before", "drill", 50, ts(index + 1), ts(index + 2), {
-      independentEvidence: {
-        provenance: index % 3 === 0 ? "human" : index % 3 === 1 ? "environment" : "audience",
-        attribution: `Observer ${index + 1}`, observation: `Observation ${index + 1}`,
-      },
-    },
-  ));
+  const evidenceSources = ["human", "environment", "audience"] as const;
+  const manyAttempts = Array.from({ length: 25 }, (_, index) => {
+    const provenance = evidenceSources[index % 3] ?? "human";
+    return completed(aid(index + 1), index % 2 ? "after" : "before", "drill", 50, ts(index + 1), ts(index + 2), {
+      independentEvidence: { provenance, attribution: `Observer ${index + 1}`, observation: `Observation ${index + 1}` },
+    });
+  });
   const seed = seededSources();
   seed.experiments = [{ id: eid(50), question: "Bounded observations", createdAt: ts(0), attempts: manyAttempts }];
   seed.extraSources = [];

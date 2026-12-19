@@ -1,4 +1,5 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
+import { createSplitPane } from "./layout.ts";
 import { SESSION_OPERATION, SESSION_PAGE_SIZE } from "./sessions.ts";
 import type { SessionRequest, SessionResult, SessionRow, SessionAvailability } from "./sessions.ts";
 
@@ -25,8 +26,12 @@ export function sessionPanel(ctx: PluginFrontendContext, document: Document, pla
     if (text !== undefined) node.textContent = text;
     return node;
   }
-  const panel = element("section");
-  panel.setAttribute("aria-label", "Native sessions for this plan");
+  const pane = createSplitPane(document, {
+    tag: "section", label: "Native sessions for this plan", className: "ultrathinking-sessions",
+  });
+  const panel = pane.root;
+  const controlsCell = pane.controls;
+  const detailsCell = pane.details;
   const controls = element("fieldset");
   const status = element("p");
   status.setAttribute("role", "status");
@@ -41,9 +46,10 @@ export function sessionPanel(ctx: PluginFrontendContext, document: Document, pla
   }
   const discover = button("Find linked sessions", () => { void load(0); });
   controls.append(element("legend", "Teaching and Practice"), discover, rows);
-  panel.append(element("h4", "Native sessions"), element("p",
+  controlsCell.append(element("h4", "Native sessions"), element("p",
     "To start or attach a session, use Learning Path in the sidebar and open this unit there. To return from a chat, choose Ultrathinking → Saved practice plans. Nothing is sent or changed in a chat from this panel."),
     controls, status);
+  detailsCell.append(element("p", "Linked lesson and session metadata comes from Learning Path. Opening or remembering a session uses host navigation or Ultrathinking-owned associations; no transcript is stored here and native sessions are not changed."));
 
   const call = (request: SessionRequest) => ctx.call<SessionResult>(SESSION_OPERATION, request);
   function showRows(title: string, sessions: readonly SessionRow[], empty: string): void {

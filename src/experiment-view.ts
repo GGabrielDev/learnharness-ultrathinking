@@ -3,6 +3,7 @@ import type {
   PluginFrontendContext, PluginInputProps, PluginSelectProps, PluginTextareaProps, PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
+import { createSplitPane } from "./layout.ts";
 import {
   CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_LIMITS, EXPERIMENT_METHOD_LABELS, EXPERIMENT_OPERATION,
   EXPERIMENT_COMPARE_EVIDENCE_LIMIT, EXPERIMENT_PHASES, FEEDBACK_PROVENANCE_LABELS, INDEPENDENT_EVIDENCE_SOURCE_LABELS,
@@ -178,10 +179,13 @@ export function mountExperiments(
   const live = () => !disposed && !signal.aborted && !ctx.signal.aborted;
   if (!live()) return () => {};
 
-  const root = el("section");
-  root.className = "ultrathinking-experiments";
-  root.setAttribute("aria-label", "Experiments and method comparison");
-  root.append(
+  const pane = createSplitPane(document, {
+    tag: "section", label: "Experiments and method comparison", className: "ultrathinking-experiments",
+  });
+  const root = pane.root;
+  const controlsPane = pane.controls;
+  const detailsPane = pane.details;
+  detailsPane.append(
     el("h4", "Experiments and method comparison"),
     el("p", "Test whether a method helps by recording attempts before and after an intervention. Confidence is captured before any evidence or feedback. These are learner records: nothing here changes Learning Path progression or declares mastery."),
   );
@@ -189,16 +193,21 @@ export function mountExperiments(
   toolbar.className = "ultrathinking-experiments-toolbar";
   const status = el("p");
   status.setAttribute("role", "status");
-  const loadedHost = el("div");
   const createHost = el("section");
   const listHost = el("section");
-  const detailHost = el("section");
-  const detailBody = el("div");
-  const exportHost = el("div");
-  const comparisonHost = el("section");
-  detailHost.append(detailBody, exportHost);
-  loadedHost.append(createHost, listHost, detailHost, comparisonHost);
-  root.append(toolbar, status, loadedHost);
+  const detailControls = el("section");
+  detailControls.setAttribute("aria-label", "Experiment attempt controls");
+  const detailBody = el("section");
+  detailBody.setAttribute("aria-label", "Experiment attempt details");
+  const exportActionsHost = el("section");
+  exportActionsHost.setAttribute("aria-label", "Experiment export controls");
+  const exportDetailsHost = el("div");
+  const comparisonControlsHost = el("section");
+  comparisonControlsHost.setAttribute("aria-label", "Experiment comparison controls");
+  const comparisonResultsHost = el("section");
+  comparisonResultsHost.setAttribute("aria-label", "Experiment comparison results");
+  controlsPane.append(toolbar, status, createHost, listHost, detailControls, exportActionsHost, comparisonControlsHost);
+  detailsPane.append(detailBody, exportDetailsHost, comparisonResultsHost);
   container.append(root);
 
   const rootScope = createHostUi(ctx.ui, signal);
@@ -748,6 +757,7 @@ export function mountExperiments(
     detailScope.dispose();
     detailScope = createHostUi(ctx.ui, signal);
     detailBody.replaceChildren();
+    detailControls.replaceChildren();
     fieldHandles = [];
     completionSelects = [];
     refreshStart = () => {};
@@ -776,12 +786,16 @@ export function mountExperiments(
       detailBody.append(el("p", "This plan has reached its attempt limit. Saved experiments remain readable and exportable."));
     } else buildStartForm(experiment);
 
-    const historyHost = el("div");
-    detailBody.append(historyHost);
+    const historyControls = el("section");
+    historyControls.setAttribute("aria-label", "Experiment attempt history controls");
+    detailControls.append(historyControls);
+    const historyDetails = el("section");
+    historyDetails.setAttribute("aria-label", "Experiment attempt history details");
+    detailBody.append(historyDetails);
     const completed = experiment.attempts.filter((attempt): attempt is CompletedExperimentAttempt => attempt.status === "completed");
-    historyHost.append(el("h5", `Attempt history (${completed.length} completed)`));
-    if (!completed.length) historyHost.append(el("p", "No completed attempts yet."));
-    for (const attempt of completed) buildAttemptDetail(historyHost, attempt);
+    historyDetails.append(el("h5", `Attempt history (${completed.length} completed)`));
+    if (!completed.length) historyDetails.append(el("p", "No completed attempts yet."));
+    for (const attempt of completed) buildAttemptDetail(historyControls, historyDetails, attempt);
   }
 
   function buildStartForm(experiment: Experiment): void {
@@ -791,7 +805,7 @@ export function mountExperiments(
     const host = el("section");
     host.className = "ultrathinking-experiment-form";
     host.setAttribute("aria-label", "Start a new experiment attempt");
-    detailBody.append(host);
+    detailControls.append(host);
     host.append(
       el("h5", "Start an attempt"),
       el("p", "Choose the phase and method, then capture your confidence before checking any feedback. Starting saves a pending attempt with confidence and a snapshot of the plan's objective and evidence requirements; performance evidence, error categories, feedback and reflection are added on completion."),
@@ -914,25 +928,29 @@ export function mountExperiments(
     if (!draft) { draft = newCompletionDraft(); completionDrafts.set(key, draft); }
     const form = draft;
     const scope = detailScope;
-    const host = el("section");
-    host.className = "ultrathinking-experiment-form";
-    host.setAttribute("aria-label", "Finish pending experiment attempt");
-    detailBody.append(host);
+    const staticHost = el("section");
+    staticHost.className = "ultrathinking-experiment-form";
+    staticHost.setAttribute("aria-label", "Pending experiment attempt details");
+    detailBody.append(staticHost);
     const badgeHost = el("div");
-    host.append(el("h5", "Finish pending attempt"), badgeHost);
+    staticHost.append(el("h5", "Finish pending attempt"), badgeHost);
     scope.badge(badgeHost, { text: "Pre-feedback confidence saved" });
-    host.append(
+    staticHost.append(
       el("p", `${EXPERIMENT_PHASES[pending.phase]} · ${EXPERIMENT_METHOD_LABELS[pending.method]} · Started ${pending.startedAt.slice(0, 19).replace("T", " ")} UTC`),
       el("p", "Pre-feedback confidence (captured before any evidence or feedback):"),
     );
     const readoutHost = el("div");
-    host.append(readoutHost);
+    staticHost.append(readoutHost);
     scope.confidenceReadout(readoutHost, {
       label: `Pre-feedback confidence for pending ${EXPERIMENT_PHASES[pending.phase]} attempt`,
       value: pending.confidenceBefore,
     });
+    renderTaskContext(scope, staticHost, pending.taskContext);
+    const host = el("section");
+    host.className = "ultrathinking-experiment-form";
+    host.setAttribute("aria-label", "Finish pending experiment attempt");
+    detailControls.append(host);
     host.append(el("p", "Confidence is already saved for this pending attempt and cannot be changed here. Now record what you actually did, what you observed, and your interpretation. Performance evidence is learner-reported and not verified by Ultrathinking."));
-    renderTaskContext(scope, host, pending.taskContext);
     host.append(el("p", `Performance evidence — what did you actually do and observe? (${EXPERIMENT_LIMITS.evidence} characters max)`));
     completionTextArea({
       scope, parent: host, label: "Performance evidence (learner-reported)", getValue: () => form.evidence,
@@ -1061,14 +1079,20 @@ export function mountExperiments(
     refreshComplete();
   }
 
-  function buildAttemptDetail(parent: HTMLElement, attempt: CompletedExperimentAttempt): void {
+  function buildAttemptDetail(parentControls: HTMLElement, parentDetails: HTMLElement, attempt: CompletedExperimentAttempt): void {
+    const slot = el("div");
+    slot.hidden = true;
+    parentDetails.append(slot);
     let disclosure!: PluginWidgetHandle<PluginDisclosureProps>;
-    disclosure = detailScope.disclosure(parent, {
+    disclosure = detailScope.disclosure(parentControls, {
       label: `${EXPERIMENT_PHASES[attempt.phase]} · ${EXPERIMENT_METHOD_LABELS[attempt.method]} · ${attempt.completedAt.slice(0, 19).replace("T", " ")} UTC · confidence ${attempt.confidenceBefore}`,
       expanded: false,
       onChange(expanded) { if (live()) disclosure.update({ expanded }); },
-      content(body, childSignal) {
+      content(_target, childSignal) {
         const scope = createHostUi(ctx.ui, childSignal);
+        const body = el("div");
+        slot.hidden = false;
+        slot.append(body);
         const badges = el("div");
         body.append(badges);
         scope.badge(badges, { text: "Learner-reported performance evidence · unverified" });
@@ -1134,7 +1158,7 @@ export function mountExperiments(
         const reflectionHost = el("div");
         body.append(reflectionHost);
         scope.markdown(reflectionHost, { text: attempt.reflection });
-        return () => scope.dispose();
+        return () => { scope.dispose(); body.remove(); slot.hidden = true; };
       },
     });
   }
@@ -1143,13 +1167,13 @@ export function mountExperiments(
     if (!live()) return;
     compareScope.dispose();
     compareScope = createHostUi(ctx.ui, signal);
-    comparisonHost.replaceChildren();
+    comparisonResultsHost.replaceChildren();
     const scope = compareScope;
-    comparisonHost.append(el("h5", "Compare experiments"));
-    comparisonHost.append(el("p", "Counts of completed attempts across saved plans, sliced by unit, practice method or feedback provenance. No composite score, significance test or winning method is calculated."));
+    comparisonResultsHost.append(el("h5", "Compare experiments"));
+    comparisonResultsHost.append(el("p", "Counts of completed attempts across saved plans, sliced by unit, practice method or feedback provenance. No composite score, significance test or winning method is calculated."));
     const explainHost = el("div");
     explainHost.className = "ultrathinking-experiments-toolbar";
-    comparisonHost.append(explainHost);
+    comparisonControlsHost.append(explainHost);
     const anchor = el("span");
     explainHost.append(anchor);
     scope.button(anchor, {
@@ -1181,11 +1205,11 @@ export function mountExperiments(
       },
     });
     if (comparisonFailure) {
-      comparisonHost.append(el("p", experimentStatusText[comparisonFailure]));
+      comparisonResultsHost.append(el("p", experimentStatusText[comparisonFailure]));
       return;
     }
     if (!comparison) {
-      comparisonHost.append(el("p", "Loading comparison…"));
+      comparisonResultsHost.append(el("p", "Loading comparison…"));
       return;
     }
     const result = comparison;
@@ -1198,7 +1222,7 @@ export function mountExperiments(
     }
     const filtersHost = el("div");
     filtersHost.className = "ultrathinking-experiment-filters";
-    comparisonHost.append(filtersHost);
+    comparisonControlsHost.append(filtersHost);
     filtersHost.append(el("p", "Practice method slice"));
     const methodHost = el("div");
     filtersHost.append(methodHost);
@@ -1272,17 +1296,17 @@ export function mountExperiments(
     });
     const issuesTotal = result.issues.corrupt + result.issues.incompatible + result.issues.unavailable + result.issues.stale;
     if (result.truncated) {
-      comparisonHost.append(el("p", "Comparison scanned a bounded set of saved plans; more plans or experiments may exist. Reload and narrow filters to inspect only included records."));
+      comparisonResultsHost.append(el("p", "Comparison scanned a bounded set of saved plans; more plans or experiments may exist. Reload and narrow filters to inspect only included records."));
     }
     if (issuesTotal > 0) {
-      comparisonHost.append(el("p", `Some saved records could not be included (${result.issues.corrupt} invalid, ${result.issues.incompatible} newer, ${result.issues.unavailable} unavailable, ${result.issues.stale} stale) and were not changed.`));
+      comparisonResultsHost.append(el("p", `Some saved records could not be included (${result.issues.corrupt} invalid, ${result.issues.incompatible} newer, ${result.issues.unavailable} unavailable, ${result.issues.stale} stale) and were not changed.`));
     }
     const data = result.comparison;
-    if (data.attemptCount === 0) comparisonHost.append(el("p", "No completed attempts match these filters."));
-    comparisonHost.append(el("p", `Matching completed attempts: ${data.attemptCount} across ${data.experimentCount} experiment(s).`));
+    if (data.attemptCount === 0) comparisonResultsHost.append(el("p", "No completed attempts match these filters."));
+    comparisonResultsHost.append(el("p", `Matching completed attempts: ${data.attemptCount} across ${data.experimentCount} experiment(s).`));
     const phaseHost = el("div");
     phaseHost.className = "ultrathinking-experiment-phases";
-    comparisonHost.append(phaseHost);
+    comparisonResultsHost.append(phaseHost);
     for (const phase of ["before", "after"] as const) {
       const card = el("section");
       phaseHost.append(card);
@@ -1300,47 +1324,57 @@ export function mountExperiments(
       const external = data.independentEvidence[phase];
       card.append(el("p", `Independent performance evidence: ${external.recorded} recorded · ${external.notRecorded} not recorded (learner-transcribed, unverified; absence is not success or failure; legacy records are never backfilled).`));
     }
-    comparisonHost.append(el("h6", "Independent performance evidence alongside confidence"));
-    comparisonHost.append(el("p", "Optional external-source observations or results (human, environment or audience), transcribed by the learner after confidence capture. These are not AI feedback, are not verified by Ultrathinking, and absence is not a success or failure. No performance score is calculated."));
+    comparisonResultsHost.append(el("h6", "Independent performance evidence alongside confidence"));
+    comparisonResultsHost.append(el("p", "Optional external-source observations or results (human, environment or audience), transcribed by the learner after confidence capture. These are not AI feedback, are not verified by Ultrathinking, and absence is not a success or failure. No performance score is calculated."));
     if (!data.independentEvidence.items.length) {
-      comparisonHost.append(el("p", data.attemptCount === 0
+      comparisonResultsHost.append(el("p", data.attemptCount === 0
         ? "No completed attempts match these filters."
         : "No independent performance evidence recorded in matching attempts. Legacy records are never backfilled."));
     } else {
       const evidenceList = el("div");
-      comparisonHost.append(evidenceList);
+      comparisonResultsHost.append(evidenceList);
+      const evidenceControls = el("section");
+      evidenceControls.setAttribute("aria-label", "Independent evidence record controls");
+      comparisonControlsHost.append(evidenceControls);
       for (const item of data.independentEvidence.items) {
+        const slot = el("div");
+        slot.hidden = true;
+        evidenceList.append(slot);
         let evidenceDisclosure!: PluginWidgetHandle<PluginDisclosureProps>;
-        evidenceDisclosure = scope.disclosure(evidenceList, {
+        evidenceDisclosure = scope.disclosure(evidenceControls, {
           label: `${EXPERIMENT_PHASES[item.phase]} · ${EXPERIMENT_METHOD_LABELS[item.method]} · confidence ${item.confidenceBefore}% · ${INDEPENDENT_EVIDENCE_SOURCE_LABELS[item.provenance]} source`,
           expanded: false,
           onChange(expanded) { if (live()) evidenceDisclosure.update({ expanded }); },
-          content(body, childSignal) {
+          content(_target, childSignal) {
             const childScope = createHostUi(ctx.ui, childSignal);
+            const record = el("section");
+            record.className = "ultrathinking-experiment-feedback";
+            slot.hidden = false;
+            slot.append(record);
             const badgeHost = el("div");
-            body.append(badgeHost);
+            record.append(badgeHost);
             childScope.badge(badgeHost, {
               text: `${INDEPENDENT_EVIDENCE_SOURCE_LABELS[item.provenance]} source · learner-recorded · unverified`,
             });
-            body.append(
+            record.append(
               el("p", `Experiment ${item.experimentId} · attempt ${item.attemptId} · started ${item.startedAt.slice(0, 19).replace("T", " ")} UTC`),
               el("p", `Pre-feedback confidence: ${item.confidenceBefore}% (self-reported; captured before evidence or feedback).`),
               el("p", `Source attribution (learner-recorded): ${item.attribution}`),
               el("p", "Observation or result (learner-transcribed, unverified):"),
             );
             const observationHost = el("div");
-            body.append(observationHost);
+            record.append(observationHost);
             childScope.markdown(observationHost, { text: item.observation });
-            return () => childScope.dispose();
+            return () => { childScope.dispose(); record.remove(); slot.hidden = true; };
           },
         });
       }
     }
     if (data.independentEvidence.itemsTruncated) {
-      comparisonHost.append(el("p", `Only the latest ${EXPERIMENT_COMPARE_EVIDENCE_LIMIT} recorded independent-evidence observations are shown; recorded counts cover all matching attempts. Narrow the filters to inspect more.`));
+      comparisonResultsHost.append(el("p", `Only the latest ${EXPERIMENT_COMPARE_EVIDENCE_LIMIT} recorded independent-evidence observations are shown; recorded counts cover all matching attempts. Narrow the filters to inspect more.`));
     }
-    comparisonHost.append(el("h6", "Error categories (matching attempts mentioning each)"));
-    if (!data.errorCategories.length) comparisonHost.append(el("p", "No error categories recorded in matching attempts."));
+    comparisonResultsHost.append(el("h6", "Error categories (matching attempts mentioning each)"));
+    if (!data.errorCategories.length) comparisonResultsHost.append(el("p", "No error categories recorded in matching attempts."));
     else {
       const table = el("table");
       table.className = "ultrathinking-experiment-table";
@@ -1359,38 +1393,39 @@ export function mountExperiments(
         body.append(row);
       }
       table.append(head, body);
-      comparisonHost.append(table);
-      if (result.categoriesTruncated) comparisonHost.append(el("p", "Some error categories are omitted from this bounded table; narrow the filters to see the rest."));
+      comparisonResultsHost.append(table);
+      if (result.categoriesTruncated) comparisonResultsHost.append(el("p", "Some error categories are omitted from this bounded table; narrow the filters to see the rest."));
     }
-    comparisonHost.append(el("h6", "Recorded feedback provenance (learner-recorded)"));
+    comparisonResultsHost.append(el("h6", "Recorded feedback provenance (learner-recorded)"));
     const badgeHost = el("div");
     badgeHost.className = "ultrathinking-experiment-badges";
-    comparisonHost.append(badgeHost);
+    comparisonResultsHost.append(badgeHost);
     for (const provenance of PROVENANCES) {
       scope.badge(badgeHost, {
         text: `${FEEDBACK_PROVENANCE_LABELS[provenance]}: ${data.feedback.counts[provenance]}${provenance === "ai" ? " (not performance evidence)" : ""}`,
       });
     }
-    comparisonHost.append(el("p", data.feedback.attemptsWithFeedback === 0
+    comparisonResultsHost.append(el("p", data.feedback.attemptsWithFeedback === 0
       ? "No feedback recorded in matching attempts."
       : `${data.feedback.attemptsWithFeedback} matching attempt(s) include recorded feedback. Counts include all provenance on those attempts.`));
-    comparisonHost.append(el("p", "Performance evidence is recorded separately in every completed attempt as the learner's account and is not independently verified. Confidence is self-reported. Compare these counts with your reflection rather than treating either as mastery."));
+    comparisonResultsHost.append(el("p", "Performance evidence is recorded separately in every completed attempt as the learner's account and is not independently verified. Confidence is self-reported. Compare these counts with your reflection rather than treating either as mastery."));
   }
 
   function renderExport(): void {
     if (!live()) return;
     exportScope.dispose();
     exportScope = createHostUi(ctx.ui, signal);
-    exportHost.replaceChildren();
+    exportActionsHost.replaceChildren();
+    exportDetailsHost.replaceChildren();
     refreshExport = () => {};
     if (!selectedExperimentId || !selectedExperiment) return;
     const scope = exportScope;
-    exportHost.append(el("h5", "Export experiment"));
-    const actionHost = el("div");
-    exportHost.append(actionHost);
     if (!exportState || exportState.experimentId !== selectedExperiment.id) {
-      if (exportFailure) exportHost.append(el("p", experimentStatusText[exportFailure]));
-      exportHost.append(el("p", "Export includes this experiment record and its comparison counts as JSON. Existing records remain readable offline; Learning Path is never changed."));
+      exportActionsHost.append(el("h5", "Export experiment"));
+      if (exportFailure) exportActionsHost.append(el("p", experimentStatusText[exportFailure]));
+      exportActionsHost.append(el("p", "Export includes this experiment record and its comparison counts as JSON. Existing records remain readable offline; Learning Path is never changed."));
+      const actionHost = el("div");
+      exportActionsHost.append(actionHost);
       let exportButton: ButtonHandle | null = null;
       exportButton = scope.button(actionHost, {
         label: "Export this experiment (JSON)", variant: "outline", disabled: mutationsBlocked() || exportBusy,
@@ -1404,17 +1439,17 @@ export function mountExperiments(
       return;
     }
     const saved = exportState;
-    exportHost.append(
+    exportActionsHost.append(el("h5", "Export experiment"));
+    const actionHost = el("div");
+    exportActionsHost.append(actionHost);
+    exportDetailsHost.append(
       el("p", `File: ${saved.filename} · ${saved.mediaType} · ${saved.bytes} bytes`),
       el("p", "Read-only export snapshot. Download or copy it; no record is modified by exporting."),
     );
-    const textareaHost = el("div");
-    exportHost.append(textareaHost);
-    let area!: TextareaHandle;
-    area = scope.textarea(textareaHost, {
-      label: "Experiment export JSON", value: saved.content, rows: 6, readOnly: true,
-      onChange(next) { area.update({ value: saved.content }); if (next !== saved.content && live()) status.textContent = "The export snapshot is read-only."; },
-    });
+    const snapshot = el("pre", saved.content);
+    snapshot.className = "ultrathinking-artifact-text";
+    snapshot.setAttribute("aria-label", "Experiment export JSON");
+    exportDetailsHost.append(snapshot);
     const downloadBtn = scope.button(actionHost, {
       label: "Download export JSON", variant: "outline", disabled: mutationsBlocked() || exportBusy,
       onClick() { if (live() && !mutationsBlocked()) downloadExport(saved); },
@@ -1474,7 +1509,7 @@ export function mountExperiments(
       const BlobCtor = view?.Blob ?? globalThis.Blob;
       const urlApi = view?.URL ?? globalThis.URL;
       if (!BlobCtor || !urlApi?.createObjectURL) {
-        status.textContent = "Download is not available here. Select and copy the JSON from the read-only text box.";
+        status.textContent = "Download is not available here. Select and copy the JSON from the read-only export snapshot.";
         return;
       }
       const url = urlApi.createObjectURL(new BlobCtor([saved.content], { type: saved.mediaType }));
@@ -1488,7 +1523,7 @@ export function mountExperiments(
       urlApi.revokeObjectURL(url);
       status.textContent = `Download prepared: ${saved.filename}`;
     } catch {
-      if (live()) status.textContent = "Could not start the download. Select and copy the JSON from the read-only text box.";
+      if (live()) status.textContent = "Could not start the download. Select and copy the JSON from the read-only export snapshot.";
     }
   }
 
@@ -1500,7 +1535,7 @@ export function mountExperiments(
       await clipboard.writeText(saved.content);
       if (live()) status.textContent = "Experiment export JSON copied.";
     } catch {
-      if (live()) status.textContent = "Copy is not available here. Select the JSON in the read-only text box to copy it.";
+      if (live()) status.textContent = "Copy is not available here. Select the JSON in the read-only export snapshot to copy it.";
     }
   }
 

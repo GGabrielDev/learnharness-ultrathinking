@@ -7,6 +7,7 @@ import type { PlanRequest, PlanResult, PracticePlan } from "../src/practice.ts";
 import { mountPracticePlans } from "../src/practice-view.ts";
 import { SESSION_OPERATION } from "../src/sessions.ts";
 import type { SessionRequest, SessionResult } from "../src/sessions.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const plan: PracticePlan = {
   id: "f0c5196b-d169-4969-a57f-e283fb62f213", schemaVersion: 1, revision: 1,
@@ -47,6 +48,9 @@ test("lists and edits saved plans using only practice RPCs; accepts new revision
   assert.ok(row);
   row.click(); await tick();
   assert.match(container.textContent ?? "", /unavailable-path \/ unavailable-node/);
+  assertPanes(container);
+  const summary = container.querySelector<HTMLElement>('[data-ultrathinking-pane="details"]')!;
+  assert.match(summary.textContent ?? "", /Learner reflection: None recorded/);
   const form = container.querySelector("form")!;
   form.querySelector("textarea")!.value = "Describe two transfers";
   const submit = () => form.dispatchEvent(new Event("submit", { cancelable: true }) as unknown as globalThis.Event);
@@ -102,6 +106,7 @@ test("saved plans discover explicitly and open only revalidated sessions; offlin
   await tick();
   await click("Describe a transfer — Transfer counters (Not started)");
   assert.deepEqual(calls, []);
+  assertPanes(container);
   await click("Find linked sessions");
   assert.match(container.textContent ?? "", /Lesson \(Teaching\) — Available/);
   await click("Remember for this plan");

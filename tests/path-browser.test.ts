@@ -7,6 +7,7 @@ import type { BrowserRequest, BrowserResult } from "../src/browser.ts";
 import { mountPathBrowser } from "../src/path-browser.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PlanResult } from "../src/practice.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const list = (...ids: string[]): BrowserResult => ({ status: "list", page: { items: ids.map((id) => ({ id, title: id })), total: ids.length } });
 const node: BrowserResult = {
@@ -80,6 +81,11 @@ test("browses a unit with bounded context and opens only explicitly selected nat
   for (const text of ["Velora unit", "Source anchor: Velora test fixture · Section 1.2", "Progression: in progress", "Open watchpoint", "Showing 1 of 13", "Review totals", "Velora lesson (teaching, added 2026-01-15)"]) {
     assert.ok(view.text().includes(text), `missing visible context: ${text}`);
   }
+  assertPanes(view.container);
+  const details = view.container.querySelector<HTMLElement>('[data-ultrathinking-pane="details"]')!;
+  assert.match(details.textContent ?? "", /Velora unit/);
+  assert.match(details.textContent ?? "", /Review totals/);
+  assert.doesNotMatch(details.textContent ?? "", /Velora lesson/, "linked lesson actions stay in the interaction pane");
   assert.deepEqual(view.navigation, []);
   view.click("Open session");
   view.click("Check connection");

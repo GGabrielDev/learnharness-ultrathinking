@@ -4,6 +4,7 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
 import { mountExperiments } from "./experiment-view.ts";
+import { createSplitPane } from "./layout.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
 import type { PlanHandoff } from "./plan-handoff.ts";
@@ -117,6 +118,24 @@ export function planEditor(
   return form;
 }
 
+function renderSavedPlanSummary(host: HTMLElement, document: Document, plan: PracticePlan | null): void {
+  host.replaceChildren();
+  if (!plan) {
+    host.append(element(document, "p", "Choose a saved practice plan on the left to read its static summary here."));
+    return;
+  }
+  host.append(
+    element(document, "h3", plan.unitTitle),
+    element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`),
+    element(document, "p", `Practice objective: ${plan.objective}`),
+    element(document, "p", `Practice method: ${labels[plan.method]} · Attempt status: ${labels[plan.attemptStatus]}`),
+    element(document, "p", plan.evidence.trim() ? `Evidence requirements: ${plan.evidence}` : "Evidence requirements: None recorded."),
+    element(document, "p", `Feedback source: ${labels[plan.feedbackSource]}`),
+    element(document, "p", plan.reflection.trim() ? `Learner reflection: ${plan.reflection}` : "Learner reflection: None recorded."),
+    element(document, "p", `Record revision: ${plan.revision} · Updated ${plan.updatedAt}`),
+  );
+}
+
 export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHandoff): PluginView["mount"] {
   const directDrafts = createDirectDrafts();
   return (container, signal) => {
@@ -126,18 +145,38 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
     const body = element(document, "section");
     body.className = "ultrathinking-browser";
     body.setAttribute("aria-label", "Saved practice plans");
+    const header = element(document, "header");
+    header.append(
+      element(document, "h2", "Saved practice plans"),
+      element(document, "p", "Ultrathinking saves these records independently of Learning Path. Attempt status is your own record, not a curriculum progression update."),
+    );
+    const paneGrid = element(document, "div");
+    paneGrid.className = "ultrathinking-pane-grid";
+    body.append(header, paneGrid);
+
+    const planPane = createSplitPane(document, {
+      tag: "section", label: "Practice plan workspace", className: "ultrathinking-plan-workspace",
+    });
+    paneGrid.append(planPane.root);
+    const controls = planPane.controls;
+    const details = planPane.details;
+    details.setAttribute("aria-label", "Saved practice plan details");
+
     const toolbar = element(document, "div");
     const status = element(document, "p");
     status.setAttribute("role", "status");
     const list = element(document, "section");
     list.setAttribute("aria-label", "Practice plan list");
-    const editor = element(document, "section");
-    editor.setAttribute("aria-label", "Selected practice plan");
-    body.append(element(document, "h2", "Saved practice plans"),
-      element(document, "p", "Ultrathinking saves these records independently of Learning Path. Attempt status is your own record, not a curriculum progression update."),
-      toolbar, status, list, editor);
+    const formHost = element(document, "section");
+    formHost.setAttribute("aria-label", "Selected practice plan editor");
+    controls.append(toolbar, status, list, formHost);
+    const summaryHost = element(document, "section");
+    summaryHost.setAttribute("aria-label", "Selected practice plan summary");
+    details.append(summaryHost);
+    renderSavedPlanSummary(summaryHost, document, null);
     container.append(body);
 
+    const planRoots: HTMLElement[] = [];
     const initialPlanId = handoff?.take() ?? null;
     let disposed = false;
     let revision = 0;
@@ -147,6 +186,16 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       button(document, "Browse Learning Paths", () => { if (live()) ctx.app.openView(BROWSER_VIEW); }),
       button(document, "Reload plans", () => { if (live()) void loadList(0); }),
     );
+
+    function clearPlanPanels(): void {
+      disposeDirect?.();
+      disposeExperiments?.();
+      disposeDirect = undefined;
+      disposeExperiments = undefined;
+      for (const root of planRoots.splice(0)) root.remove();
+      formHost.replaceChildren();
+      renderSavedPlanSummary(summaryHost, document, null);
+    }
 
     async function request(input: PlanRequest): Promise<PlanResult | null> {
       if (!live()) return null;
@@ -163,9 +212,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
 
     async function loadList(offset: number, selectPlanId: string | null = null): Promise<void> {
       list.replaceChildren();
-      disposeDirect?.();
-      disposeExperiments?.();
-      editor.replaceChildren();
+      clearPlanPanels();
       const result = await request({ kind: "list", offset });
       if (!result || !live()) return;
       if (result.status !== "list") {
@@ -204,9 +251,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
     }
 
     async function loadPlan(id: string, open?: HTMLButtonElement): Promise<void> {
-      disposeDirect?.();
-      disposeExperiments?.();
-      editor.replaceChildren();
+      clearPlanPanels();
       const result = await request({ kind: "get", id });
       if (!result || !live()) return;
       if (result.status !== "plan") {
@@ -216,28 +261,48 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       status.textContent = "Practice plan loaded.";
       const plan = result.plan;
       let currentPlan = plan;
+      renderSavedPlanSummary(summaryHost, document, plan);
       const form = planEditor(document, {
         initial: plan,
         submitLabel: "Save changes",
-        live: () => live() && editor.contains(form),
+        live: () => live() && formHost.contains(form),
         save: (fields) => call({ kind: "update", id, revision: currentPlan.revision, fields }),
         saved(saved) {
           currentPlan = saved;
+          renderSavedPlanSummary(summaryHost, document, saved);
           if (open) open.textContent = `${saved.objective} — ${saved.unitTitle} (${labels[saved.attemptStatus]})`;
         },
       });
-      const attempts = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(attempts) });
-      const sessions = sessionPanel(ctx, document, id, () => live() && editor.contains(sessions));
-      const artifacts = artifactPanel(ctx, document, { plan: () => currentPlan, live: () => live() && editor.contains(artifacts) });
-      editor.append(element(document, "h3", plan.unitTitle),
-        element(document, "p", `Learning Path reference: ${plan.pathId} / ${plan.nodeId}`), form, attempts, sessions, artifacts);
+      formHost.append(form);
+
+      let attemptRoot!: HTMLElement;
+      attemptRoot = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && paneGrid.contains(attemptRoot) });
+      paneGrid.append(attemptRoot);
+      planRoots.push(attemptRoot);
+
+      let sessionRoot!: HTMLElement;
+      sessionRoot = sessionPanel(ctx, document, id, () => live() && paneGrid.contains(sessionRoot));
+      paneGrid.append(sessionRoot);
+      planRoots.push(sessionRoot);
+
+      let artifactRoot!: HTMLElement;
+      artifactRoot = artifactPanel(ctx, document, { plan: () => currentPlan, live: () => live() && paneGrid.contains(artifactRoot) });
+      paneGrid.append(artifactRoot);
+      planRoots.push(artifactRoot);
+
       if (ctx.ui) {
-        disposeDirect = mountDirectPractice(ctx, editor, { planId: id, signal, drafts: directDrafts });
-        disposeExperiments = mountExperiments(ctx, editor, { planId: id, signal });
+        disposeDirect = mountDirectPractice(ctx, paneGrid, { planId: id, signal, drafts: directDrafts });
+        disposeExperiments = mountExperiments(ctx, paneGrid, { planId: id, signal });
       }
     }
 
     void loadList(0, initialPlanId);
-    return () => { disposed = true; disposeDirect?.(); disposeExperiments?.(); body.remove(); };
+    return () => {
+      disposed = true;
+      disposeDirect?.();
+      disposeExperiments?.();
+      for (const root of planRoots.splice(0)) root.remove();
+      body.remove();
+    };
   };
 }
