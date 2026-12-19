@@ -2,7 +2,7 @@
 
 Ultrathinking is a LearnHarness companion for deliberate practice around an
 existing Learning Path. Browse the curriculum read-only, then create and edit
-manual practice plans, run retrieval drills, and review learner artifacts in
+manual practice plans, run retrieval drills, record external attempts, and review artifacts in
 Ultrathinking. The browser uses the documented [Learning Path Companion
 API v1](https://github.com/kerr-mwv/learning-path-plugin/blob/v1.0.0/docs/companion-api.md).
 
@@ -100,7 +100,7 @@ Up to 100 attempts per plan are stored atomically in Ultrathinking's own
 `data/attempts/<planId>/<attemptId>.json`, with path/unit IDs and a source-anchor
 snapshot. There are no model calls, background jobs, schedules, or writes to
 Learning Path or native sessions. See the [fixture smoke harness](scripts/smoke/README.md)
-for the M0–M5.5 checks and live-verification limits.
+for the M0–M6 checks and live-verification limits.
 
 ## Native sessions from a saved practice plan
 
@@ -214,7 +214,7 @@ you explicitly choose:
 - a linked saved plan or **No linked plan** (an explicit session observation;
   the recorded native session source is still checked); ambiguous links require
   a choice and zero links show that no plan is attached;
-- learner intent: retrieval or drill seed, feedback note, or session observation;
+- learner intent: retrieval or drill seed, feedback note, session observation, or chat-derived transfer seed;
 - an optional bounded label and note; and
 - the provenance acknowledgement that selected tutor text is AI/tutor text, not
   human feedback or verified performance evidence.
@@ -251,11 +251,53 @@ the list and are never rewritten. Unsaved pending selections are not persisted
 across app restarts. The panel does not create native sessions, open other
 plugins’ views, or mutate curriculum/session data.
 
+## Direct practice and transfer
+
+Open **External practice and transfer** in a saved plan or in the companion
+panel beside a linked Teaching or Practice session. Choose **Direct practice**
+or a transfer task with a changed constraint or a new audience. The two local
+transfer prompts leave the choice of technique to you. Changing tasks resets
+the three checks. **Save checklist** keeps the selected task and checkmarks
+for this plan. You can reopen them from either place.
+
+After trying the task outside chat, check all three steps and write your own
+account (up to 2,000 characters). Open **Errors, constraints and external
+feedback** to add observed errors or environmental constraints (800 characters
+each). You can record one item each from a human, the environment or an
+audience. Include a source (120 characters) and feedback (800 characters)
+for each item you use. **Save external attempt** moves the checklist and
+account into history. Reopen a saved attempt to read it. Transfer attempts
+have separate **Technique hint**, **Rubric** and **Post-attempt debrief**
+controls. Each starts closed and reveals its content only when you open it.
+
+These are learner reports. Ultrathinking cannot verify the event or attribution.
+Badges identify the reported source. The host Markdown widget renders prose.
+There is no dedicated learner code field, so this workflow does not call
+`highlightCode`. Tutor observations and transfer seeds stay in the separate
+`tutor_text` excerpt store. They never fill an account, a prompt or external
+feedback automatically. Artifact feedback and AI critique remain separate.
+
+Each saved plan has room for one active checklist and 20 completed attempts in
+`data/direct-practice/<planId>.json` (schema v1, 1 MiB maximum). Atomic saves
+check the plan and journal revisions. The journal keeps stable path and unit
+IDs, timestamps and, for panel submissions, session ID and kind. Invalid and
+newer journals are left unchanged. The checklist and history remain readable
+from the saved plan without Learning Path. Both save actions recheck the path
+and unit. A deleted unit or path blocks saving, as does an unreadable provider.
+Panel saves also require a matching current native session and Learning Path
+link. The plugin never changes plan status, curriculum, chat or graph data,
+calls a model, schedules practice or awards mastery in this workflow.
+
+**Save checklist** leaves unsaved text in window memory. Reopening the section
+reloads saved records and restores pending input. Use **Discard local evidence
+draft** to return to the saved checklist. Restarting the app clears unsaved
+input. Use the saved-plan view for offline history if the panel cannot find a link.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md). Model-generated drill variants and interleaved
 sets across units are not part of this build.
 
-A real-host, live-browser smoke run for the 0.9.0 in-session panel and selection
-action was not executed in this environment; fixture and SDK-double tests cover
+A real-host, live-browser smoke run for the 0.9.0 in-session panel, selection
+action and direct practice was not executed in this environment; fixture and SDK-double tests cover
 the plugin’s public API plumbing and storage behavior, not live host rendering.

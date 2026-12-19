@@ -2,7 +2,7 @@
 
 ## Fixture/API mode
 
-Run the deterministic M0–M5.5 backend smoke test:
+Run the deterministic M0–M6 backend smoke test:
 
 ```sh
 npm run smoke:fixture
@@ -38,6 +38,12 @@ and the checked-in synthetic Velora fixture. It asserts:
   files without rewriting them. Side-panel, selection-action, resync, host-UI
   widget (including mount-scoped `highlightCode`), and bounded plan-handoff
   behavior are covered by SDK-double tests, not a live host or browser.
+- M6 direct practice persists a neutral transfer checklist across restart,
+  rejects a blank account, saves all three attributed feedback sources, checks
+  stable unit IDs and an unchanged Learning Path, rejects a deleted path and
+  missing native session, then reads offline and refuses an offline write.
+  The UI tests use SDK doubles for controlled widgets, disclosure gating,
+  resync, draft restoration and disposal.
 
 It never uses SSH, VPS data, credentials, model inference, or a browser. Every
 temporary directory and backend registration is cleaned up in `finally`. A pass
@@ -45,19 +51,9 @@ is a deterministic fixture/API result, **not** a live LearnHarness result.
 
 ## Explicit real-host boundary
 
-```sh
-npm run smoke:real -- \
-  --url http://127.0.0.1:48300 \
-  --plugin-dist /absolute/path/to/ultrathinking/dist \
-  --learning-path-data /absolute/path/to/learning-path/data
-```
-
-The real-host command currently exits with status `2` and explains that no
-portable host installer/browser adapter is bundled. This is intentional: it
-prevents the harness from guessing an installation, copying into production,
-using SSH, or falsely claiming a live pass. A future adapter must accept all
-paths explicitly, use disposable host data and a loopback URL, and return status
-`2` when host/browser dependencies are unavailable.
+The [explicit browser adapter](README-real.md) requires a caller-supplied
+synthetic instance and covers M0–M4 only. It does not exercise M6. No shared
+host or live browser is used by the fixture check.
 
 ## Evidence and CI
 

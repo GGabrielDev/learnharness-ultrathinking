@@ -7,12 +7,13 @@ export const EXCERPT_SCHEMA_VERSION = 1;
 export const EXCERPT_PROVENANCE = "tutor_text" as const;
 export const MAX_EXCERPTS_PER_SESSION = 25;
 export const EXCERPT_LIMITS = { text: 4000, label: 80, note: 600, selectorContext: 64, messageId: 200 } as const;
-export const EXCERPT_INTENTS = ["retrieval_seed", "feedback_note", "session_observation"] as const;
+export const EXCERPT_INTENTS = ["retrieval_seed", "feedback_note", "session_observation", "transfer_seed"] as const;
 export type ExcerptIntent = (typeof EXCERPT_INTENTS)[number];
 export const EXCERPT_INTENT_LABELS: Record<ExcerptIntent, string> = {
   retrieval_seed: "Retrieval or drill seed",
   feedback_note: "Feedback note",
   session_observation: "Session observation",
+  transfer_seed: "Transfer seed (chat-derived, not external evidence)",
 };
 
 export interface ExcerptSource { readonly kind: "message"; readonly messageId: string }

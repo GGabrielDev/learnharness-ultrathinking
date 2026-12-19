@@ -161,6 +161,14 @@ this slice does not modify Learning Path.
 - Surface the active plan's external-practice checklist and quick evidence capture inside the M5.5 in-session side panel, and allow capturing selected tutor text (`ctx.registerSelectionAction`) as a clearly chat-derived observation or transfer seed rather than real-world verification.
 - Link evidence to stable `pathId`/`nodeId` IDs in versioned, atomic companion-owned records that remain readable when Learning Path is unavailable.
 
+The first slice offers a three-step checklist and two local transfer tasks
+(changed constraint or new audience) in saved plans and the session panel.
+It stores one active checklist and up to 20 learner reports per plan. Each
+report supports one attributed item per external source. Review guidance is
+created on submission and starts collapsed on each open. Tutor observations
+and transfer seeds remain separate excerpts. Saved history works offline.
+Writes require a current unit and panel writes also recheck the session link.
+
 **Exit criteria:** the companion can represent real-world evidence through host-controlled UI and in-session companion access without pretending it verified the external event.
 
 ## Milestone 7 — experimentation and method comparison
