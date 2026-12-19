@@ -1,6 +1,7 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, artifactStatusText, CRITIQUE_RUBRIC, MANUAL_SOURCES, PROVENANCE_LABELS, readArtifactRequest } from "./artifacts.ts";
 import type { ArtifactKey, ArtifactRequest, ArtifactResult } from "./artifacts.ts";
+import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
 const savedMessages: Partial<Record<ArtifactRequest["kind"], string>> = {
@@ -52,30 +53,43 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     });
     parent.append(node);
   }
-  function heading(text: string): void {
+  function outputHeading(text: string): void {
     const title = el("h4", text);
     title.tabIndex = -1;
-    output.replaceChildren(title);
+    detailsBody.replaceChildren(title);
+    title.focus();
+  }
+  function controlHeading(text: string): void {
+    const title = el("h4", text);
+    title.tabIndex = -1;
+    formHost.prepend(title);
     title.focus();
   }
 
   let busy = false;
-  const panel = el("section");
-  panel.setAttribute("aria-label", "Artifacts and feedback");
+  const pane = createSplitPane(document, {
+    tag: "section", label: "Artifacts and feedback", className: "ultrathinking-artifact",
+  });
+  const panel = pane.root;
+  const controls = pane.controls;
+  const details = pane.details;
   const actions = el("fieldset");
   const status = el("p");
   status.setAttribute("role", "status");
-  const output = el("div");
+  const listHost = el("div");
+  const formHost = el("div");
+  const detailsBody = el("div");
   actions.append(el("legend", "Artifact actions"), button("New text artifact", compose),
     button("View saved artifacts", () => { void send({ kind: "list", planId: options.plan().id }, "Reading saved artifacts…"); }));
-  panel.append(el("h4", "Artifacts and feedback"),
-    el("p", "Save your work and your account of what you observed. Feedback is separate from learner-reported evidence. Neither AI critique nor recorded feedback verifies performance or mastery."),
-    actions, status, output);
+  details.append(el("h4", "Artifacts and feedback"),
+    el("p", "Save your work and your account of what you observed. Feedback is separate from learner-reported evidence. Neither AI critique nor recorded feedback verifies performance or mastery."), detailsBody);
+  controls.append(actions, status, listHost, formHost);
 
   function compose(): void {
-    heading("New text artifact");
-    status.textContent = "";
-    form(output, "Submission", "Save artifact and evidence", (fields) => {
+    listHost.replaceChildren();
+    formHost.replaceChildren();
+    detailsBody.replaceChildren(el("p", "Your submitted artifact, learner-reported evidence, and recorded feedback will appear here after you save it."));
+    form(formHost, "Submission", "Save artifact and evidence", (fields) => {
       const title = textField(fields, "Artifact title", ARTIFACT_LIMITS.title, 1);
       const text = textField(fields, "Artifact text (e.g. code, derivation, or explanation)", ARTIFACT_LIMITS.text, 6);
       const evidence = textField(fields, "Learner-reported evidence — what did you produce, try, or observe?", ARTIFACT_LIMITS.evidence);
@@ -84,15 +98,16 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         void send({ kind: "submit", planId: plan.id, revision: plan.revision, title: title.value, text: text.value, evidence: evidence.value }, "Saving artifact and evidence…");
       };
     });
+    controlHeading("New text artifact");
   }
 
-  async function send(raw: unknown, waiting: string, modelTarget?: HTMLElement): Promise<void> {
+  async function send(input: ArtifactRequest, waiting: string, modelTarget?: HTMLElement): Promise<void> {
     if (!options.live() || busy) return;
-    const request = readArtifactRequest(raw);
+    const request = readArtifactRequest(input);
     if (!request) { status.textContent = artifactStatusText.invalid; return; }
     busy = true;
-    const controls = [actions, ...output.querySelectorAll("fieldset")];
-    for (const field of controls) field.disabled = true;
+    const disabledFieldsets = [actions, ...formHost.querySelectorAll("fieldset")];
+    for (const field of disabledFieldsets) field.disabled = true;
     status.textContent = waiting;
     let focusTarget: HTMLElement | undefined;
     try {
@@ -123,15 +138,24 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     } finally {
       busy = false;
       if (options.live()) {
-        for (const field of controls) field.disabled = false;
+        for (const field of disabledFieldsets) field.disabled = false;
         focusTarget?.focus();
       }
     }
   }
 
   function renderList(planId: string, entries: Extract<ArtifactResult, { status: "list" }>["entries"]): void {
-    heading("Saved artifacts");
-    if (!entries.length) { output.append(el("p", "No saved artifacts yet.")); return; }
+    listHost.replaceChildren();
+    formHost.replaceChildren();
+    const heading = el("h4", "Saved artifacts");
+    heading.tabIndex = -1;
+    listHost.append(heading);
+    detailsBody.replaceChildren();
+    if (!entries.length) {
+      detailsBody.append(el("p", "No saved artifacts yet."));
+      heading.focus();
+      return;
+    }
     const list = el("ul");
     for (const entry of entries) {
       const row = el("li");
@@ -143,7 +167,9 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
       } else row.textContent = `${entry.id}: ${artifactStatusText[entry.status]}`;
       list.append(row);
     }
-    output.append(list);
+    listHost.append(list);
+    detailsBody.append(el("p", "Choose a saved artifact in the interactive pane to read its content and feedback."));
+    heading.focus();
   }
 
   function renderModelCheck(target: HTMLElement, { planId, id }: ArtifactKey): HTMLButtonElement {
@@ -154,32 +180,34 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
 
   function renderArtifact({ artifact, feedback }: Extract<ArtifactResult, { status: "artifact" }>): void {
     const { planId, id } = artifact;
-    heading(artifact.title);
+    listHost.replaceChildren();
+    formHost.replaceChildren();
+    outputHeading(artifact.title);
     const work = el("pre", artifact.text);
     work.className = "ultrathinking-artifact-text";
-    output.append(work, el("h4", "Learner-reported evidence (not independently verified)"), el("p", artifact.evidence), el("h4", "Feedback"));
-    if (feedback.status !== "ready") { output.append(el("p", artifactStatusText[feedback.status])); return; }
-    if (!feedback.entries.length) output.append(el("p", "No feedback saved for this artifact."));
+    detailsBody.append(work, el("h4", "Learner-reported evidence (not independently verified)"), el("p", artifact.evidence), el("h4", "Feedback"));
+    if (feedback.status !== "ready") { detailsBody.append(el("p", artifactStatusText[feedback.status])); return; }
+    if (!feedback.entries.length) detailsBody.append(el("p", "No feedback saved for this artifact."));
     for (const item of feedback.entries) {
       const source = PROVENANCE_LABELS[item.provenance];
       if (item.provenance === "ai") {
-        output.append(el("h4", "AI critique — not performance evidence"), el("p", `Model requested: ${item.model.provider} / ${item.model.id}`),
+        detailsBody.append(el("h4", "AI critique — not performance evidence"), el("p", `Model requested: ${item.model.provider} / ${item.model.id}`),
           el("p", `Rubric (${item.rubric.id}): ${item.rubric.text}`));
-      } else output.append(el("h4", `${source} feedback (learner-recorded)`), el("p", `Who or what supplied it: ${item.attribution}`));
+      } else detailsBody.append(el("h4", `${source} feedback (learner-recorded)`), el("p", `Who or what supplied it: ${item.attribution}`));
       const critique = el("p", item.text);
       critique.className = "ultrathinking-artifact-text";
-      output.append(critique);
+      detailsBody.append(critique);
       if (item.interpretation === null) {
-        output.append(el("p", "Review pending: learner interpretation is required."));
-        form(output, "Interpret AI critique", "Save AI critique interpretation", (fields) => {
+        detailsBody.append(el("p", "Review pending: learner interpretation is required."));
+        form(formHost, "Interpret AI critique", "Save AI critique interpretation", (fields) => {
           const interpretation = textField(fields, "What do you accept, question, or want to check next?", ARTIFACT_LIMITS.interpretation);
           return () => { void send({ kind: "interpret", planId, id, interpretation: interpretation.value }, "Saving interpretation…"); };
         });
-      } else output.append(el("p", `Learner interpretation: ${item.interpretation}`));
+      } else detailsBody.append(el("p", `Learner interpretation: ${item.interpretation}`));
     }
     const sources = MANUAL_SOURCES.filter((source) => !feedback.entries.some(({ provenance }) => provenance === source));
     if (sources.length) {
-      form(output, "Record non-AI feedback", "Save non-AI feedback and interpretation", (fields) => {
+      form(formHost, "Record non-AI feedback", "Save non-AI feedback and interpretation", (fields) => {
         const source = el("select");
         source.required = true;
         const placeholder = el("option", "Choose source");
@@ -195,8 +223,12 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         const attribution = textField(fields, "Who or what supplied this feedback?", ARTIFACT_LIMITS.attribution);
         const text = textField(fields, "What feedback did you receive?", ARTIFACT_LIMITS.feedback);
         const interpretation = textField(fields, "Your interpretation — what will you do with it?", ARTIFACT_LIMITS.interpretation);
-        return () => { void send({ kind: "manual", planId, id, provenance: source.value, attribution: attribution.value,
-          text: text.value, interpretation: interpretation.value }, "Saving feedback…"); };
+        return () => {
+          const provenance = MANUAL_SOURCES.find((candidate) => candidate === source.value);
+          if (!provenance) { status.textContent = artifactStatusText.invalid; return; }
+          void send({ kind: "manual", planId, id, provenance, attribution: attribution.value,
+            text: text.value, interpretation: interpretation.value }, "Saving feedback…");
+        };
       });
     }
     if (!feedback.entries.some(({ provenance }) => provenance === "ai")) {
@@ -205,7 +237,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
       controls.append(el("legend", "Optional AI critique"), el("p", `Rubric (${CRITIQUE_RUBRIC.id}): ${CRITIQUE_RUBRIC.text}`),
         el("p", "Requesting critique sends only the saved artifact text and critique instructions to the displayed LearnHarness model and may incur cost. Do not submit sensitive text for critique. The model cannot verify real-world performance."), modelTarget);
       renderModelCheck(modelTarget, artifact);
-      output.append(controls);
+      formHost.append(controls);
     }
   }
 

@@ -3,20 +3,32 @@ import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { BROWSER_OPERATION, PAGE_SIZE } from "../src/browser.ts";
-import type { BrowserRequest, BrowserResult } from "../src/browser.ts";
+import type { BrowserNode, BrowserRequest, BrowserResult } from "../src/browser.ts";
 import { mountPathBrowser } from "../src/path-browser.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import type { PlanRequest, PlanResult } from "../src/practice.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const list = (...ids: string[]): BrowserResult => ({ status: "list", page: { items: ids.map((id) => ({ id, title: id })), total: ids.length } });
-const node: BrowserResult = {
+const nodeData: BrowserNode = {
+  title: "Velora unit", goal: "Explain a transfer", type: "concept", progression: "in_progress",
+  sourceAnchor: { reference: "Velora test fixture", section: "1.2" },
+  errors: { items: [{ category: "procedural_slip", summary: "Open watchpoint" }], total: 13 },
+  pivots: { items: [{ proposalType: "bridge", title: "Review totals", rationale: "Try a transfer" }], total: 1 },
+  sessions: { items: [{ chatId: "session-1", kind: "teaching", label: "Velora lesson", createdAt: "2026-01-15T10:00:00.000Z" }], total: 1 },
+};
+const node: BrowserResult = { status: "node", node: nodeData };
+const multipleNode: BrowserResult = {
   status: "node",
   node: {
-    title: "Velora unit", goal: "Explain a transfer", type: "concept", progression: "in_progress",
-    sourceAnchor: { reference: "Velora test fixture", section: "1.2" },
-    errors: { items: [{ category: "procedural_slip", summary: "Open watchpoint" }], total: 13 },
-    pivots: { items: [{ proposalType: "bridge", title: "Review totals", rationale: "Try a transfer" }], total: 1 },
-    sessions: { items: [{ chatId: "session-1", kind: "teaching", label: "Velora lesson", createdAt: "2026-01-15T10:00:00.000Z" }], total: 1 },
+    ...nodeData,
+    sessions: {
+      total: 2,
+      items: [
+        { chatId: "session-a", kind: "teaching", label: "Teaching A", createdAt: "2026-01-15T10:00:00.000Z" },
+        { chatId: "session-b", kind: "practice", label: "Practice B", createdAt: "2026-01-16T10:00:00.000Z" },
+      ],
+    },
   },
 };
 
@@ -80,6 +92,19 @@ test("browses a unit with bounded context and opens only explicitly selected nat
   for (const text of ["Velora unit", "Source anchor: Velora test fixture · Section 1.2", "Progression: in progress", "Open watchpoint", "Showing 1 of 13", "Review totals", "Velora lesson (teaching, added 2026-01-15)"]) {
     assert.ok(view.text().includes(text), `missing visible context: ${text}`);
   }
+  assertPanes(view.container);
+  const controls = view.container.querySelector<HTMLElement>('[data-ultrathinking-pane="controls"]')!;
+  const details = view.container.querySelector<HTMLElement>('[data-ultrathinking-pane="details"]')!;
+  assert.match(details.textContent ?? "", /Velora unit/);
+  assert.match(details.textContent ?? "", /Review totals/);
+  assert.match(details.textContent ?? "", /Velora lesson \(teaching, added 2026-01-15\)/);
+  assert.match(details.textContent ?? "", /Linked sessions may have been removed from LearnHarness/);
+  assert.doesNotMatch(controls.textContent ?? "", /teaching, added 2026-01-15|Linked sessions may have been removed/);
+  assert.ok(details.querySelector('[data-session-id="session-1"]'));
+  const open = controls.querySelector<HTMLButtonElement>('button[aria-label="Open session: Velora lesson"]');
+  assert.ok(open, "the linked session action stays in the interaction pane");
+  assert.equal(open.closest('[data-ultrathinking-pane="details"]'), null);
+  assert.equal(open.closest('[data-session-id="session-1"]')?.closest('[data-ultrathinking-pane="controls"]') !== null, true);
   assert.deepEqual(view.navigation, []);
   view.click("Open session");
   view.click("Check connection");
@@ -179,5 +204,38 @@ test("creates only from selected unit and drops a late save result when the sele
   assert.equal(calls.length, 1);
   view.click("Saved practice plans");
   assert.deepEqual(view.navigation, ["view:practice-plans"]);
+  view.unmount();
+});
+
+test("puts multiple linked-session metadata in details and correlated labeled open actions in controls", async () => {
+  const view = setup(async (input) => input.kind === "node" ? multipleNode : normal(input));
+  await tick();
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  assertPanes(view.container);
+  const controls = view.container.querySelector<HTMLElement>('[data-ultrathinking-pane="controls"]')!;
+  const details = view.container.querySelector<HTMLElement>('[data-ultrathinking-pane="details"]')!;
+  const sessions = [
+    ["session-a", "Teaching A", "teaching, added 2026-01-15"],
+    ["session-b", "Practice B", "practice, added 2026-01-16"],
+  ] as const;
+  for (const [id, label, metadata] of sessions) {
+    const detailItem = details.querySelector<HTMLElement>(`[data-session-id="${id}"]`);
+    const actionItem = controls.querySelector<HTMLElement>(`[data-session-id="${id}"]`);
+    assert.equal(detailItem?.textContent, `${label} (${metadata})`);
+    assert.ok(actionItem, `session ${id} appears in the action list`);
+    const open = actionItem.querySelector<HTMLButtonElement>(`button[aria-label="Open session: ${label}"]`);
+    assert.ok(open, `the open control identifies ${label}`);
+    assert.equal(open.closest('[data-ultrathinking-pane="details"]'), null);
+  }
+  assert.doesNotMatch(controls.textContent ?? "", /teaching, added|practice, added|Linked sessions may have been removed/);
+  assert.match(details.textContent ?? "", /Linked sessions may have been removed from LearnHarness/);
+  controls.querySelector<HTMLButtonElement>('button[aria-label="Open session: Practice B"]')!.click();
+  assert.deepEqual(view.navigation, ["session:session-b"]);
+  view.choose(0, "path-b"); await tick();
+  assert.equal(controls.querySelector('[data-session-id]'), null);
+  assert.equal(details.querySelector('[data-session-id]'), null);
+  assert.doesNotMatch(details.textContent ?? "", /Teaching A|Practice B|Linked sessions/);
   view.unmount();
 });

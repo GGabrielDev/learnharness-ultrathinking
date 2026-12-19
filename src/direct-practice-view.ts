@@ -1,5 +1,6 @@
 import type { PluginFrontendContext, PluginWidgetHandle, PluginDisclosureProps } from "learnharness-plugin-api";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
+import { createSplitPane } from "./layout.ts";
 import {
   DIRECT_OPERATION, DIRECT_TASKS, DIRECT_LIMITS, EXTERNAL_SOURCES, directStatusText, newTask, readDirectRequest,
 } from "./direct-practice.ts";
@@ -90,23 +91,35 @@ export function mountDirectPractice(
   let disposed = false;
   const live = () => !disposed && !signal.aborted && !ctx.signal.aborted;
   if (!live()) return () => {};
-  const root = el("section");
-  root.className = "ultrathinking-direct";
-  root.setAttribute("aria-label", "Direct practice and transfer evidence");
+  const pane = createSplitPane(document, {
+    tag: "section", label: "Direct practice and transfer evidence", className: "ultrathinking-direct",
+  });
+  const root = pane.root;
+  const controlsCell = pane.controls;
+  const detailHost = el("div");
+  detailHost.setAttribute("aria-label", "Direct practice details");
+  const detailPlaceholder = el("p", "Expand External practice and transfer on the left to view saved external attempts and review guidance here.");
+  pane.details.append(detailPlaceholder, detailHost);
   container.append(root);
   const scope = createHostUi(ctx.ui, signal);
   let editorCleanup: (() => void) | undefined;
   let disclosure!: PluginWidgetHandle<PluginDisclosureProps>;
-  disclosure = scope.disclosure(root, {
+  disclosure = scope.disclosure(controlsCell, {
     label: "External practice and transfer", expanded: false,
     onChange(expanded) { if (live()) disclosure.update({ expanded }); },
     content(body, childSignal) {
-      editorCleanup = mountEditor(body, childSignal);
-      return () => { editorCleanup?.(); editorCleanup = undefined; };
+      detailPlaceholder.hidden = true;
+      editorCleanup = mountEditor(body, detailHost, childSignal);
+      return () => {
+        editorCleanup?.();
+        editorCleanup = undefined;
+        detailHost.replaceChildren();
+        detailPlaceholder.hidden = false;
+      };
     },
   });
 
-  function mountEditor(body: HTMLElement, childSignal: AbortSignal): () => void {
+  function mountEditor(body: HTMLElement, detail: HTMLElement, childSignal: AbortSignal): () => void {
     let ended = false;
     let generation = 0;
     let detailGeneration = 0;
@@ -126,13 +139,16 @@ export function mountDirectPractice(
     let formScope = createHostUi(ctx.ui, childSignal);
     let historyScope = createHostUi(ctx.ui, childSignal);
     let detailScope = createHostUi(ctx.ui, childSignal);
+    let reviewScope = createHostUi(ctx.ui, childSignal);
     const status = el("p");
     status.setAttribute("role", "status");
     const toolbar = el("div");
     const formHost = el("div");
-    const history = el("div");
-    const detail = el("div");
-    body.append(el("p", "Record your account of an external attempt. Feedback is learner-attributed and is separate from M5 AI critique. Ultrathinking does not observe or verify the event."), toolbar, status, formHost, history, detail);
+    const history = el("section");
+    history.setAttribute("aria-label", "Saved external attempts");
+    const reviewControls = el("section");
+    reviewControls.setAttribute("aria-label", "Review controls for saved attempt");
+    body.append(el("p", "Record your account of an external attempt. Feedback is learner-attributed and is separate from M5 AI critique. Ultrathinking does not observe or verify the event."), toolbar, status, formHost, history, reviewControls);
     toolbarScope.button(toolbar, { label: "Reload external practice", variant: "outline", onClick: () => reload() });
     const call = (request: DirectRequest) => ctx.call<DirectResult>(DIRECT_OPERATION, request);
     const statusFor = (result: DirectResult) => result.status === "list" || result.status === "attempt" || result.status === "saved"
@@ -141,13 +157,14 @@ export function mountDirectPractice(
 
     function request(kind: "checklist" | "submit"): DirectRequest | null {
       if (!draft || !plan || !saved || loadBusy || draft.saving) return null;
-      const base = { planId, planRevision: plan.revision, revision: draft.revision, session: options.session ?? null, task: draft.task };
+      const currentDraft = draft;
+      const base = { planId, planRevision: plan.revision, revision: currentDraft.revision, session: options.session ?? null, task: currentDraft.task };
       if (kind === "checklist") return readDirectRequest({ kind, ...base });
       const feedback: DirectEvidence["feedback"] = (Object.keys(EXTERNAL_SOURCES) as (keyof typeof EXTERNAL_SOURCES)[])
-        .filter((source) => draft!.feedback[source].text.trim() || draft!.feedback[source].attribution.trim())
-        .map((provenance) => ({ provenance, text: draft!.feedback[provenance].text.trim(), attribution: draft!.feedback[provenance].attribution.trim() }));
+        .filter((source) => currentDraft.feedback[source].text.trim() || currentDraft.feedback[source].attribution.trim())
+        .map((provenance) => ({ provenance, text: currentDraft.feedback[provenance].text.trim(), attribution: currentDraft.feedback[provenance].attribution.trim() }));
       return readDirectRequest({ kind, ...base, evidence: {
-        account: draft.account.trim(), observedErrors: draft.observedErrors.trim(), constraints: draft.constraints.trim(), feedback,
+        account: currentDraft.account.trim(), observedErrors: currentDraft.observedErrors.trim(), constraints: currentDraft.constraints.trim(), feedback,
       } });
     }
     function markDirty(target: Draft): Draft | null {
@@ -165,8 +182,11 @@ export function mountDirectPractice(
       status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
       return null;
     }
-    function textField(fieldScope: HostUiScope, parent: HTMLElement, label: string, value: string, limit: number,
-      accept: (target: Draft, next: string) => void, multiline = true): void {
+    function textField(fieldScope: HostUiScope, parent: HTMLElement, options: {
+      label: string; value: string; limit: number;
+      accept: (target: Draft, next: string) => void; multiline?: boolean;
+    }): void {
+      const { label, value, limit, accept, multiline = true } = options;
       parent.append(el("p", `${label} (${limit} characters max)`));
       const host = el("div"); parent.append(host);
       // Keep drafts bounded even when the host field allows arbitrary input.
@@ -218,20 +238,36 @@ export function mountDirectPractice(
           },
         });
       });
-      textField(formScope, formHost, "What did you attempt?", value.account, DIRECT_LIMITS.account, (target, text) => { target.account = text; });
+      textField(formScope, formHost, {
+        label: "What did you attempt?", value: value.account, limit: DIRECT_LIMITS.account,
+        accept: (target, text) => { target.account = text; },
+      });
       let extra!: PluginWidgetHandle<PluginDisclosureProps>;
       extra = formScope.disclosure(formHost, {
         label: "Errors, constraints and external feedback", expanded: false,
         onChange(expanded) { if (active()) extra.update({ expanded }); },
         content(fields, fieldsSignal) {
           const fieldsScope = createHostUi(ctx.ui, fieldsSignal);
-          textField(fieldsScope, fields, "Observed errors", value.observedErrors, DIRECT_LIMITS.observedErrors, (target, text) => { target.observedErrors = text; });
-          textField(fieldsScope, fields, "Environmental constraints", value.constraints, DIRECT_LIMITS.constraints, (target, text) => { target.constraints = text; });
+          textField(fieldsScope, fields, {
+            label: "Observed errors", value: value.observedErrors, limit: DIRECT_LIMITS.observedErrors,
+            accept: (target, text) => { target.observedErrors = text; },
+          });
+          textField(fieldsScope, fields, {
+            label: "Environmental constraints", value: value.constraints, limit: DIRECT_LIMITS.constraints,
+            accept: (target, text) => { target.constraints = text; },
+          });
           for (const source of Object.keys(EXTERNAL_SOURCES) as (keyof typeof EXTERNAL_SOURCES)[]) {
             const card = el("section"); card.className = "ultrathinking-direct-feedback"; fields.append(card);
             fieldsScope.badge(card, { text: `${EXTERNAL_SOURCES[source]} feedback · learner-attributed` });
-            textField(fieldsScope, card, `${EXTERNAL_SOURCES[source]} source`, value.feedback[source].attribution, DIRECT_LIMITS.attribution, (target, text) => { target.feedback[source].attribution = text; }, false);
-            textField(fieldsScope, card, `${EXTERNAL_SOURCES[source]} feedback`, value.feedback[source].text, DIRECT_LIMITS.feedback, (target, text) => { target.feedback[source].text = text; });
+            textField(fieldsScope, card, {
+              label: `${EXTERNAL_SOURCES[source]} source`, value: value.feedback[source].attribution,
+              limit: DIRECT_LIMITS.attribution, multiline: false,
+              accept: (target, text) => { target.feedback[source].attribution = text; },
+            });
+            textField(fieldsScope, card, {
+              label: `${EXTERNAL_SOURCES[source]} feedback`, value: value.feedback[source].text, limit: DIRECT_LIMITS.feedback,
+              accept: (target, text) => { target.feedback[source].text = text; },
+            });
           }
           return () => fieldsScope.dispose();
         },
@@ -269,13 +305,17 @@ export function mountDirectPractice(
           onClick: () => openAttempt(entry.id),
         });
       }
+      history.append(el("p", "Choose a saved attempt on the left to read its account and guidance on the right."));
     }
     function markdown(parent: HTMLElement, title: string, text: string): void {
       parent.append(el("h5", title)); const host = el("div"); parent.append(host);
       detailScope.markdown(host, { text });
     }
     function showAttempt(attempt: DirectAttempt): void {
-      detailScope.dispose(); detailScope = createHostUi(ctx.ui, childSignal); detail.replaceChildren();
+      detailScope.dispose(); detailScope = createHostUi(ctx.ui, childSignal);
+      reviewScope.dispose(); reviewScope = createHostUi(ctx.ui, childSignal);
+      detail.replaceChildren();
+      reviewControls.replaceChildren();
       detail.append(el("h4", "Learner-reported evidence"));
       detailScope.badge(detail, { text: "Learner account · independently unverified" });
       markdown(detail, "Task", attempt.task.prompt);
@@ -290,15 +330,27 @@ export function mountDirectPractice(
       if (attempt.session) detail.append(el("p", `Captured beside ${attempt.session.sessionKind} session ${attempt.session.chatId}. Chat is not external verification.`));
       if (attempt.review) {
         const review = attempt.review;
-        for (const [label, text] of [["Technique hint", review.hint], ["Rubric", review.rubric], ["Post-attempt debrief", review.debrief]]) {
+        const reviewHost = el("section");
+        reviewHost.setAttribute("aria-label", "Review guidance for saved attempt");
+        detail.append(reviewHost);
+        reviewControls.append(el("h4", "Review guidance"));
+        const reviewSections: readonly (readonly [string, string])[] = [
+          ["Technique hint", review.hint], ["Rubric", review.rubric], ["Post-attempt debrief", review.debrief],
+        ];
+        for (const [label, text] of reviewSections) {
           let reveal!: PluginWidgetHandle<PluginDisclosureProps>;
-          reveal = detailScope.disclosure(detail, {
-            label: label!, expanded: false,
+          reveal = reviewScope.disclosure(reviewControls, {
+            label, expanded: false,
             onChange(expanded) { if (active()) reveal.update({ expanded }); },
-            content(target, contentSignal) {
+            content(_target, contentSignal) {
+              const card = el("section");
+              card.className = "ultrathinking-direct-feedback";
+              reviewHost.append(card);
+              card.append(el("h5", label));
+              const host = el("div"); card.append(host);
               const contentScope = createHostUi(ctx.ui, contentSignal);
-              contentScope.markdown(target, { text: text! });
-              return () => contentScope.dispose();
+              contentScope.markdown(host, { text });
+              return () => { contentScope.dispose(); card.remove(); };
             },
           });
         }
@@ -399,7 +451,9 @@ export function mountDirectPractice(
       ended = true; ++generation; ++detailGeneration;
       childSignal.removeEventListener("abort", cleanup); offResync(); offDraft();
       if (draft) drafts.release(draftKey, draft);
-      toolbarScope.dispose(); formScope.dispose(); historyScope.dispose(); detailScope.dispose(); body.replaceChildren();
+      toolbarScope.dispose(); formScope.dispose(); historyScope.dispose(); detailScope.dispose(); reviewScope.dispose();
+      detail.replaceChildren();
+      body.replaceChildren();
     };
     childSignal.addEventListener("abort", cleanup, { once: true });
     void reload();

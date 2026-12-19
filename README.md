@@ -47,6 +47,38 @@ sends learning content to a model or writes either plugin's data. There are no
 host-mediated cross-plugin calls yet; only the backend adapter knows about
 sibling-store discovery.
 
+## Interaction-left, static-details-right layout
+
+The main Ultrathinking views use two side-by-side panes on wide host windows.
+The **left pane contains every control**: path, module and unit selection;
+linked lesson/session actions with minimal target labels; saved-plan selection
+and the plan editor; retrieval, artifact, direct-practice and experiment forms,
+filters, disclosure toggles, save/reload/export actions and other interactive
+host widgets. The **right pane shows read-only data**: the selected lesson's
+goal, source anchor, progression, watchpoints, pivots and linked-session
+metadata; saved plan summaries; attempt results; artifact content and feedback;
+direct-practice accounts and review guidance; experiment details, evidence,
+comparisons and export snapshots. Linked-session labels, kinds, dates,
+availability, remembered-association details and page counts stay in the
+right pane; the left actions identify their target and use stable session IDs.
+The right pane never contains buttons, inputs, selects, form fields, disclosure
+toggles, filters or popovers. Selecting or saving updates the matching static
+detail in place, including when those updates arrive through an authoritative
+reload.
+
+The panes use one shared grid so controls and details line up across each module.
+On narrower plugin surfaces (container or viewport width at most 58rem) the
+panes stack in document order, with the interactive controls first and the static
+details below. Read-only disclosure content (saved-attempt review guides,
+declaration details and independent-evidence excerpts) belongs to a left-side
+disclosure toggle and is rendered as static detail on the right; expanding,
+collapsing or unmounting that disclosure clears and disposes the corresponding
+static content. Disclosure toggles that edit form fields keep their inputs on
+the left. Keyboard focus stays on the disclosure control in the left pane. This is a presentation
+change only: record schemas, provenance labels, offline behavior, RPC bounds,
+per-mount cleanup and the read-only Learning Path/native-session contract are
+unchanged.
+
 ## Browser limits and navigation
 
 - Lists display up to 50 choices per page and unit details preview up to 12
@@ -371,8 +403,8 @@ them. A bounded error-category table is capped at 40 categories.
 (format version 3) of the selected experiment record, including each attempt's
 task-context snapshot, independent performance evidence and observation, plus
 its comparison counts. It shows the filename and byte size and offers download
-or copy when the host window supports it; the read-only text box remains
-available otherwise. Existing records remain readable and exportable when
+or copy when the host window supports it; the read-only export snapshot text
+remains available otherwise. Existing records remain readable and exportable when
 Learning Path or its store is missing, deleted or unavailable. Creating
 experiments, starting/completing/discarding attempts and other new writes first
 re-read the saved plan revision and the referenced path and node in Learning

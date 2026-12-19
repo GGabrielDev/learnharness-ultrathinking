@@ -9,6 +9,7 @@ import { createPlanHandoff } from "../src/plan-handoff.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
 import { SESSION_PLAN_OPERATION } from "../src/session-companion.ts";
 import { createFrontendDouble, surfaceTarget } from "./frontend-double.ts";
+import { assertPanes } from "./pane-assertions.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 const planId = "f0c5196b-d169-4969-a57f-e283fb62f213";
@@ -104,6 +105,8 @@ test("session panel loads a saved checklist, gates transfer review and scopes ho
     toggle.click();
     assert.ok(root.textContent?.includes(content));
     assert.equal(root.textContent?.match(/Hidden/g)?.length, 1);
+    const directRoot = root.querySelector<HTMLElement>(".ultrathinking-direct")!;
+    assertPanes(directRoot);
     toggle.click();
     assert.doesNotMatch(root.textContent ?? "", /Hidden/);
   }
@@ -267,7 +270,8 @@ test("a selected transfer seed uses the exact selection target and only the expl
   ack.checked = true; ack.dispatchEvent(new host.Event("change"));
   panel.button("Save tutor excerpt").click(); await tick();
   const capture = host.calls.find(({ operation, input }) => operation === EXCERPT_OPERATION && (input as { kind: string }).kind === "create");
-  assert.equal((capture?.input as { intent: string }).intent, "transfer_seed");
+  assert.ok(capture);
+  assert.equal((capture.input as { intent: string }).intent, "transfer_seed");
   assert.equal(panel.field("What did you attempt?").value, "");
   assert.deepEqual(writes, []);
   panel.controller.abort(); unregister();

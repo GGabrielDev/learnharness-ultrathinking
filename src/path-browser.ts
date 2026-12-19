@@ -2,12 +2,23 @@ import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api"
 import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
+import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
 import { planEditor } from "./practice-view.ts";
+import { isNativeChatId } from "./sessions.ts";
 
 function label(value: string): string {
   return value.replaceAll("_", " ");
+}
+
+interface BrowserListOptions {
+  readonly host: HTMLElement;
+  readonly name: string;
+  readonly offset: number;
+  readonly empty: string;
+  readonly load: (next: number) => void;
+  readonly select: (id: string) => void;
 }
 
 export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"] {
@@ -31,7 +42,18 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     const body = element("section");
     body.className = "ultrathinking-browser";
     body.setAttribute("aria-label", "Learning Path browser");
-    const heading = element("h2", "Browse Learning Paths");
+    const header = element("header");
+    header.append(
+      element("h2", "Browse Learning Paths"),
+      element("p", "Read-only preview. To edit the curriculum or open the full path, use Learning Path in the sidebar."),
+    );
+    const pane = createSplitPane(document);
+    body.append(header, pane.root);
+    const controls = pane.controls;
+    const details = pane.details;
+    controls.setAttribute("aria-label", "Browse controls");
+    details.setAttribute("aria-label", "Read-only lesson details");
+
     const toolbar = element("div");
     toolbar.append(
       button("Reload paths", () => { void loadPaths(0); }),
@@ -43,9 +65,15 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     const paths = element("div");
     const modules = element("div");
     const nodes = element("div");
-    const details = element("section");
-    details.setAttribute("aria-label", "Selected unit");
-    body.append(heading, element("p", "Read-only preview. To edit the curriculum or open the full path, use Learning Path in the sidebar."), toolbar, paths, modules, nodes, status, details);
+    const linkedHost = element("section");
+    linkedHost.setAttribute("aria-label", "Linked session actions");
+    const createPlanHost = element("section");
+    createPlanHost.setAttribute("aria-label", "Practice plan creation");
+    const detailHint = element("p", "Choose a path, module, and unit to see its read-only details.");
+    const selectedUnit = element("section");
+    selectedUnit.setAttribute("aria-label", "Selected unit");
+    details.append(detailHint, selectedUnit);
+    controls.append(toolbar, paths, modules, nodes, status, linkedHost, createPlanHost);
     container.append(body);
 
     async function request(input: BrowserRequest, receive: (result: BrowserResult) => void): Promise<void> {
@@ -68,8 +96,8 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
-    function picker(host: HTMLElement, name: string, page: Preview<BrowserChoice>, offset: number,
-      load: (next: number) => void, select: (id: string) => void): void {
+    function picker(options: BrowserListOptions, page: Preview<BrowserChoice>): void {
+      const { host, name, offset, load, select } = options;
       const caption = element("label", `${name} `);
       const field = element("select");
       const placeholder = element("option", `Choose a ${name.toLowerCase()}`);
@@ -101,13 +129,13 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
-    function loadList(input: BrowserRequest, host: HTMLElement, name: string, offset: number, empty: string,
-      load: (next: number) => void, select: (id: string) => void): Promise<void> {
+    function loadList(input: BrowserRequest, options: BrowserListOptions): Promise<void> {
       return request(input, (result) => {
         if (result.status !== "list") { explain(result); return; }
-        picker(host, name, result.page, offset, load, select);
-        status.textContent = result.page.total === 0 ? empty : result.page.items.length === 0
-          ? "This page no longer has items. Go back a page or reload paths." : "";
+        picker(options, result.page);
+        if (result.page.total === 0) status.textContent = options.empty;
+        else if (result.page.items.length === 0) status.textContent = "This page no longer has items. Go back a page or reload paths.";
+        else status.textContent = "";
       });
     }
 
@@ -116,25 +144,38 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       status.textContent = "";
       for (const area of areas) area.replaceChildren();
     }
+    function clearUnit(): void {
+      clear(linkedHost, createPlanHost, selectedUnit);
+      detailHint.hidden = false;
+    }
     function loadPaths(offset: number): Promise<void> {
-      clear(paths, modules, nodes, details);
-      return loadList({ kind: "paths", offset }, paths, "Learning path", offset, storeStatusText.empty,
-        loadPaths, (pathId) => pathId ? void loadModules(pathId, 0) : clear(modules, nodes, details));
+      clear(paths, modules, nodes);
+      clearUnit();
+      return loadList({ kind: "paths", offset }, {
+        host: paths, name: "Learning path", offset, empty: storeStatusText.empty, load: loadPaths,
+        select: (pathId) => pathId ? void loadModules(pathId, 0) : (clear(modules, nodes), clearUnit()),
+      });
     }
     function loadModules(pathId: string, offset: number): Promise<void> {
-      clear(modules, nodes, details);
-      return loadList({ kind: "modules", offset, pathId }, modules, "Module", offset, "This path has no modules.",
-        (next) => void loadModules(pathId, next),
-        (moduleId) => moduleId ? void loadNodes(pathId, moduleId, 0) : clear(nodes, details));
+      clear(modules, nodes);
+      clearUnit();
+      return loadList({ kind: "modules", offset, pathId }, {
+        host: modules, name: "Module", offset, empty: "This path has no modules.",
+        load: (next) => void loadModules(pathId, next),
+        select: (moduleId) => moduleId ? void loadNodes(pathId, moduleId, 0) : (clear(nodes), clearUnit()),
+      });
     }
     function loadNodes(pathId: string, moduleId: string, offset: number): Promise<void> {
-      clear(nodes, details);
-      return loadList({ kind: "nodes", offset, pathId, moduleId }, nodes, "Unit", offset, "This module has no units.",
-        (next) => void loadNodes(pathId, moduleId, next),
-        (nodeId) => nodeId ? void loadNode(pathId, moduleId, nodeId) : clear(details));
+      clear(nodes);
+      clearUnit();
+      return loadList({ kind: "nodes", offset, pathId, moduleId }, {
+        host: nodes, name: "Unit", offset, empty: "This module has no units.",
+        load: (next) => void loadNodes(pathId, moduleId, next),
+        select: (nodeId) => nodeId ? void loadNode(pathId, moduleId, nodeId) : clearUnit(),
+      });
     }
     function loadNode(pathId: string, moduleId: string, nodeId: string): Promise<void> {
-      clear(details);
+      clearUnit();
       return request({ kind: "node", pathId, moduleId, nodeId }, (result) => {
         if (result.status !== "node") { explain(result); return; }
         renderNode(result.node, { pathId, moduleId, nodeId });
@@ -142,76 +183,97 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       });
     }
 
-    function renderPreview<T>(name: string, list: Preview<T>, render: (value: T, item: HTMLLIElement) => void): void {
-      details.append(element("h4", name));
+    function renderPreview<T>(host: HTMLElement, name: string, list: Preview<T>, render: (value: T, item: HTMLLIElement) => void): void {
+      host.append(element("h4", name));
       if (!list.total) {
-        details.append(element("p", "None recorded."));
+        host.append(element("p", "None recorded."));
         return;
       }
-      if (list.items.length < list.total) details.append(element("p", `Showing ${list.items.length} of ${list.total}.`));
+      if (list.items.length < list.total) host.append(element("p", `Showing ${list.items.length} of ${list.total}.`));
       const items = element("ul");
       for (const value of list.items) {
         const item = element("li");
         render(value, item);
         items.append(item);
       }
-      details.append(items);
+      host.append(items);
+    }
+
+    function renderLinkedSessions(node: BrowserNode): void {
+      renderPreview(selectedUnit, "Linked sessions", node.sessions, (value, item) => {
+        if (isNativeChatId(value.chatId)) item.setAttribute("data-session-id", value.chatId);
+        item.append(element("span", `${value.label} (${label(value.kind)}, added ${value.createdAt.slice(0, 10)})`));
+      });
+      if (node.sessions.total) {
+        selectedUnit.append(element("p", "Linked sessions may have been removed from LearnHarness since they were linked. Opening a session uses host navigation only."));
+      }
+      const actions = element("ul");
+      for (const value of node.sessions.items) {
+        if (!isNativeChatId(value.chatId)) continue;
+        const item = element("li");
+        item.setAttribute("data-session-id", value.chatId);
+        item.append(element("span", `${value.label} `));
+        // Navigation is mediated by the host, and does not fetch a transcript here.
+        const open = button("Open session", () => {
+          if (linkedHost.contains(item)) ctx.app.openSession(value.chatId);
+        });
+        open.setAttribute("aria-label", `Open session: ${value.label}`);
+        item.append(open);
+        actions.append(item);
+      }
+      if (actions.childElementCount > 0) {
+        linkedHost.append(element("h4", "Linked session actions"), actions);
+      }
     }
 
     function renderNode(node: BrowserNode, unit: PlanUnit): void {
+      detailHint.hidden = true;
       const anchor = node.sourceAnchor;
       const source = [anchor.reference];
       if (anchor.chapter) source.push(`Chapter ${anchor.chapter}`);
       if (anchor.section) source.push(`Section ${anchor.section}`);
       if (anchor.pages) source.push(`Pages ${anchor.pages}`);
-      details.append(element("h3", node.title), element("p", node.goal),
+      selectedUnit.append(
+        element("h3", node.title), element("p", node.goal),
         element("p", `Unit type: ${label(node.type)} · Progression: ${label(node.progression)}`),
-        element("p", `Source anchor: ${source.join(" · ")}`));
-      renderPreview("Open watchpoints", node.errors, (value, item) => {
+        element("p", `Source anchor: ${source.join(" · ")}`),
+      );
+      renderPreview(selectedUnit, "Open watchpoints", node.errors, (value, item) => {
         item.textContent = `${label(value.category)}: ${value.summary}`;
       });
-      renderPreview("Pending advisory pivots", node.pivots, (value, item) => {
+      renderPreview(selectedUnit, "Pending advisory pivots", node.pivots, (value, item) => {
         item.textContent = `${value.title} (${label(value.proposalType)}): ${value.rationale}`;
       });
-      renderPreview("Linked sessions", node.sessions, (value, item) => {
-        const description = `${value.label} (${label(value.kind)}, added ${value.createdAt.slice(0, 10)})`;
-        item.append(element("span", `${description} `));
-        // Navigation is mediated by the host, and does not fetch a transcript here.
-        if (/^[A-Za-z0-9_-]{1,128}$/.test(value.chatId)) {
-          const open = button("Open session", () => {
-            if (details.contains(item)) ctx.app.openSession(value.chatId);
-          });
-          open.setAttribute("aria-label", `Open session: ${value.label}`);
-          item.append(open);
-        }
-      });
-      if (node.sessions.total) details.append(element("p", "Linked sessions may have been removed from LearnHarness since they were linked."));
-      const panel = element("div");
+
+      renderLinkedSessions(node);
+
       const create = button("Create practice plan", () => {
-        if (!details.contains(panel) || create.disabled) return;
+        if (!createPlanHost.contains(create) || create.disabled) return;
         create.disabled = true;
+        const panel = element("div");
         const form = planEditor(document, {
           initial: { objective: "", method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "" },
           submitLabel: "Save practice plan",
-          live: () => live() && details.contains(form),
+          live: () => live() && createPlanHost.contains(form),
           save: (fields) => ctx.call<PlanResult>(PRACTICE_OPERATION, { kind: "create", unit, fields }),
           saved() {
             const feedback = element("p", "Practice plan saved.");
             feedback.setAttribute("role", "status");
-            panel.replaceChildren(feedback, button("View saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)));
+            createPlanHost.replaceChildren(feedback, button("View saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)));
             create.disabled = false;
-            panel.querySelector("button")?.focus();
+            createPlanHost.querySelector("button")?.focus();
           },
           cancel() {
-            panel.replaceChildren();
+            createPlanHost.replaceChildren(create);
             create.disabled = false;
             create.focus();
           },
         });
         panel.replaceChildren(form);
+        createPlanHost.replaceChildren(create, panel);
         form.querySelector("textarea")?.focus();
       });
-      details.append(create, panel);
+      createPlanHost.append(create);
     }
 
     void loadPaths(0);
