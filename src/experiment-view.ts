@@ -2,7 +2,7 @@ import type {
   PluginButtonProps, PluginConfidencePickerProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
   PluginFrontendContext, PluginInputProps, PluginSelectProps, PluginTextareaProps, PluginWidgetHandle,
 } from "learnharness-plugin-api";
-import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
+import { appendDictatedText, clipText, finishDictation, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
 import { captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
@@ -72,13 +72,6 @@ interface ExportState {
   bytes: number;
 }
 
-function clipText(value: string, limit: number): string {
-  if (value.length <= limit) return value;
-  let cut = value.slice(0, limit);
-  const last = cut.charCodeAt(cut.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
-  return cut;
-}
 function clippedLabel(value: string, limit: number): string {
   return value.length <= limit ? value : `${clipText(value, limit - 1)}…`;
 }
@@ -685,7 +678,7 @@ export function mountExperiments(
   async function completeAttempt(attemptId: string, draft: CompletionDraft): Promise<void> {
     if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
     if (options.dictation?.available) {
-      try { await options.dictation.finish(); } catch { return; }
+      if (!(await finishDictation(options.dictation))) return;
       if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
     }
     const issue = completionIssue(draft);

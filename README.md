@@ -475,8 +475,11 @@ Declarative app-wide action shortcuts:
   teaching and practice sessions)
 
 Native dictation uses one `ctx.ui.mountDictation` control per view, mounted only
-when the host exposes that public capability. Speech appends to the most recently
-focused multiline field (or the first bound field when none was focused yet), in
+when the host exposes that public capability. The control stays disabled until at
+least one bound text field exists in the view, and re-disables when all bound
+fields leave, so speech is never accepted without a destination. Speech appends
+to the most recently focused multiline field (or the first bound field when none
+was focused yet), in
 the Browse plan form, Saved practice plan form, attempt answers and completion
 evidence, artifact response fields, direct-practice evidence fields, experiment
 evidence/feedback/reflection textareas, and the companion learner note. Draft

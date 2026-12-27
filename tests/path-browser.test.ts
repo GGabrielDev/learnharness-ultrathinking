@@ -279,3 +279,44 @@ test("arrow traversal moves through the browse toolbar and local Escape cancels 
   assert.deepEqual(focused.at(-1), "Create practice plan");
   view.unmount();
 });
+
+
+test("create-plan form focuses its first field for a focused trigger and preserves external focus otherwise", async () => {
+  const view = setup(async (input) => normal(input));
+  await tick();
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  const document = view.container.ownerDocument;
+  let activeElement: HTMLElement | null = null;
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+  const focusCalls: string[] = [];
+  const create = document.createElement.bind(document);
+  document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+    const node = create(tag, options);
+    if (typeof node.focus === "function") {
+      const focus = node.focus.bind(node);
+      node.focus = (...args: unknown[]) => {
+        focusCalls.push(tag);
+        (focus as (...values: unknown[]) => void)(...args);
+      };
+    }
+    return node;
+  }) as typeof document.createElement;
+  const createButton = [...view.container.querySelectorAll("button")].find((node) => node.textContent === "Create practice plan")!;
+  try {
+    activeElement = createButton as unknown as HTMLElement;
+    createButton.click();
+    assert.equal(focusCalls.includes("textarea"), true, "a focused Create trigger moves into the plan form");
+    const cancel = [...view.container.querySelectorAll("button")].find((node) => node.textContent === "Cancel")!;
+    cancel.click();
+    const external = document.createElement("button") as unknown as HTMLElement;
+    external.textContent = "External control";
+    view.container.append(external as unknown as Node);
+    activeElement = external;
+    focusCalls.length = 0;
+    createButton.click();
+    assert.equal(focusCalls.includes("textarea"), false, "an unrelated focused control is not replaced by the form");
+    assert.equal(activeElement, external);
+  } finally { view.unmount(); }
+});

@@ -3,7 +3,7 @@ import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
 import { createFieldDictation } from "./field-dictation.ts";
-import { attachKeyboardTraversal, focusFirstKeyboard } from "./keyboard.ts";
+import { attachKeyboardTraversal, captureFocus, focusFirstKeyboard, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
@@ -283,6 +283,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
 
       const create = button("Create practice plan", () => {
         if (!createPlanHost.contains(create) || create.disabled) return;
+        const focus = captureFocus(body);
         create.disabled = true;
         const close = () => {
           cancelCreateForm = undefined;
@@ -310,7 +311,12 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
         });
         panel.replaceChildren(form);
         createPlanHost.replaceChildren(create, panel);
-        form.querySelector("textarea")?.focus();
+        const active = document.activeElement as HTMLElement | null;
+        const triggerOwnsFocus = focus.element === create
+          || (focus.element !== null && createPlanHost.contains(focus.element))
+          || (focus.element === null && (!active || active === document.body || active === document.documentElement));
+        if (triggerOwnsFocus) form.querySelector<HTMLElement>("textarea")?.focus();
+        else restoreFocus(body, focus);
       });
       createPlanHost.append(create);
     }

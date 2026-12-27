@@ -4,7 +4,7 @@ import type {
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createCaptureDrafts, type CaptureDraft, type CaptureDrafts } from "./capture-drafts.ts";
-import { appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
+import { appendDictatedText, clipText, createFieldDictation, finishDictation, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi } from "./host-ui.ts";
 import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
 import { createDirectDrafts, mountDirectPractice, type DirectDrafts } from "./direct-practice-view.ts";
@@ -30,10 +30,7 @@ const attemptLabels: Record<PlanFields["attemptStatus"], string> = {
 };
 
 function bounded(value: string, limit: number): string {
-  if (value.length <= limit) return value;
-  const end = limit - 1;
-  const split = (value.charCodeAt(end) & 0xfc00) === 0xdc00;
-  return `${value.slice(0, end - Number(split))}…`;
+  return value.length <= limit ? value : `${clipText(value, limit - 1)}…`;
 }
 
 export function selectionDisabledReason(selection: PluginSelection): string | null {
@@ -382,7 +379,7 @@ function mountCompanionPanel(
   async function saveDraft(draft: CaptureDraft): Promise<void> {
     if (!live() || saving.has(draft.key)) return;
     if (dictation?.available) {
-      try { await dictation.finish(); } catch { return; }
+      if (!(await finishDictation(dictation))) return;
       if (!live()) return;
     }
     const issue = draftIssue(draft);

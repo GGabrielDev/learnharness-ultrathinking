@@ -15,10 +15,10 @@ function keyEvent(Event: new (type: string, init?: { bubbles?: boolean; cancelab
 }
 
 function setup(html: string) {
-  const { document, Event } = parseHTML(`<main>${html}</main>`);
+  const { document, window, Event } = parseHTML(`<main>${html}</main>`);
   const root = document.querySelector("main")! as unknown as HTMLElement;
   const $ = <T extends HTMLElement>(selector: string) => root.querySelector(selector) as T;
-  return { document, Event, root, $ };
+  return { document, window, Event, root, $ };
 }
 
 test("arrows and Home/End traverse visible native controls and skip disabled or hidden ones", () => {
@@ -200,4 +200,26 @@ test("focus restoration uses a surviving element, then a matching key and fallba
   assert.equal(focusFirstKeyboard(root), fallback);
   assert.equal(focused.length, before + 1);
   assert.equal(captureFocus(root).element !== undefined, true);
+});
+
+test("computed-style hidden controls are skipped by traversal and refused by focus restoration", () => {
+  const { Event, root, window, $ } = setup(`
+    <button id="a">A</button>
+    <div class="css-hidden"><button id="css-hidden">Hidden</button></div>
+    <button id="b">B</button>
+  `);
+  (window as unknown as { getComputedStyle: (node: Element) => { display: string; visibility: string } }).getComputedStyle =
+    (node: Element) => ({ display: node.closest(".css-hidden") ? "none" : "block", visibility: "visible" });
+  const focused: string[] = [];
+  for (const node of root.querySelectorAll("button")) (node as unknown as HTMLElement).focus = () => { focused.push(node.id); };
+  assert.deepEqual(keyboardFocusableElements(root).map((node) => node.id), ["a", "b"]);
+  const detach = attachKeyboardTraversal(root);
+  const down = keyEvent(Event, "ArrowDown");
+  $("#a").dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(focused.at(-1), "b", "hidden controls are skipped by arrow traversal");
+  const hidden = $("#css-hidden");
+  assert.equal(restoreFocus(root, { element: hidden, key: null }, $("#a")), true);
+  assert.equal(focused.at(-1), "a", "restoration uses the fallback instead of a computed-hidden control");
+  detach();
 });

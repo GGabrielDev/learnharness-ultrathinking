@@ -1,5 +1,5 @@
 import type { PluginFrontendContext, PluginWidgetHandle, PluginDisclosureProps } from "learnharness-plugin-api";
-import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
+import { appendDictatedText, clipText, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
 import { captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
@@ -195,8 +195,7 @@ export function mountDirectPractice(
       let current = value;
       const change = (next: string) => {
         if (!active() || !draft || draft.saving) return;
-        const cut = next.slice(0, limit);
-        const text = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+        const text = clipText(next, limit);
         const writable = markDirty(draft);
         if (!writable) { handle.update({ value: current }); return; }
         current = text;

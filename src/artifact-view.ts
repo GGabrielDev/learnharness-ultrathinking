@@ -1,7 +1,7 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, artifactStatusText, CRITIQUE_RUBRIC, MANUAL_SOURCES, PROVENANCE_LABELS, readArtifactRequest } from "./artifacts.ts";
 import type { ArtifactKey, ArtifactRequest, ArtifactResult } from "./artifacts.ts";
-import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
+import { afterDictation, appendDictatedText, type FieldDictation } from "./field-dictation.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
@@ -57,15 +57,13 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     node.addEventListener("submit", (event) => {
       event.preventDefault();
       if (!options.live() || busy || submitting || !panel.contains(node)) return;
+      submitting = true;
       const run = () => {
         if (!options.live() || busy || !panel.contains(node)) { submitting = false; return; }
         submitting = true;
         try { submit(); } finally { submitting = false; }
       };
-      if (options.dictation?.available) {
-        submitting = true;
-        void options.dictation.finish().then(run, () => { submitting = false; });
-      } else run();
+      afterDictation(options.dictation, run, () => { submitting = false; });
     });
     parent.append(node);
   }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import { appendDictatedText, createFieldDictation } from "../src/field-dictation.ts";
+import { appendDictatedText, clipText, createFieldDictation } from "../src/field-dictation.ts";
 import { createHostUiDouble } from "./host-double.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -14,6 +14,52 @@ test("dictated transcripts join existing drafts and respect field limits", () =>
   assert.equal(appendDictatedText("abc", "defgh", 6), "abc de", "truncation keeps the configured limit");
   assert.equal(appendDictatedText("abc", "\u{1F600}", 4), "abc", "truncation never splits a surrogate pair");
   assert.equal(appendDictatedText("abc", "", 3), "abc");
+  assert.equal(clipText("abcdef", 4), "abcd");
+  assert.equal(clipText("abc\u{1F600}", 4), "abc");
+  assert.equal(clipText("abc", 0), "");
+});
+
+test("dictation stays disabled without a bound target and updates as fields bind or detach", async () => {
+  const { document, Event } = parseHTML("<main><textarea id='field'></textarea></main>");
+  const root = document.querySelector("main")! as unknown as HTMLElement;
+  const host = createHostUiDouble(document as unknown as Document);
+  const ctx = { ui: host.ui } as unknown as PluginFrontendContext;
+  const view = new AbortController();
+  const dictation = createFieldDictation(ctx, { root, signal: view.signal });
+  const hostElement = document.createElement("span") as unknown as HTMLElement;
+  root.append(hostElement);
+  dictation.mount(hostElement);
+  const record = host.calls.find((entry) => entry.method === "mountDictation")!;
+  const control = record.element as HTMLElement & { emitDictation?: (text: string) => void };
+  assert.ok(control?.emitDictation);
+  assert.equal((record.props as { disabled?: boolean }).disabled, true, "mount starts disabled before a field binds");
+  const received: string[] = [];
+  control.emitDictation?.("no target yet");
+  await tick();
+  assert.equal(received.length, 0, "speech is not silently delivered without a target");
+  const field = document.querySelector("#field") as unknown as HTMLTextAreaElement;
+  const unbind = dictation.bind(field, (text) => received.push(text));
+  assert.equal((record.props as { disabled?: boolean }).disabled, false);
+  control.emitDictation?.("first");
+  await tick();
+  assert.equal(received.length, 1);
+  assert.equal(received[0], "first");
+  unbind();
+  assert.equal((record.props as { disabled?: boolean }).disabled, true);
+  control.emitDictation?.("after unbind");
+  await tick();
+  assert.equal(received.length, 1);
+  const unbindAgain = dictation.bind(field, (text) => received.push(text));
+  assert.equal((record.props as { disabled?: boolean }).disabled, false);
+  field.remove();
+  root.dispatchEvent(new Event("focusin", { bubbles: true }) as unknown as Event);
+  assert.equal((record.props as { disabled?: boolean }).disabled, true, "removed fields are pruned on focus");
+  control.emitDictation?.("after remove");
+  await tick();
+  assert.equal(received.length, 1);
+  unbindAgain();
+  dictation.dispose();
+  assert.equal(record.disposed, true);
 });
 
 test("one mounted dictation control routes to the last focused field and falls back to the first", async () => {

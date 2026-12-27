@@ -4,7 +4,7 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
 import { mountExperiments } from "./experiment-view.ts";
-import { appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
+import { afterDictation, appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
 import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
@@ -106,10 +106,8 @@ export function planEditor(
       if (!draft) { message.textContent = planStatusText.invalid; return; }
       void save(draft);
     };
-    if (options.dictation?.available) {
-      preparing = true;
-      void options.dictation.finish().then(() => { preparing = false; submitNow(); }, () => { preparing = false; });
-    } else submitNow();
+    if (options.dictation?.available) preparing = true;
+    afterDictation(options.dictation, () => { preparing = false; submitNow(); }, () => { preparing = false; });
   });
 
   async function save(draft: PlanFields): Promise<void> {

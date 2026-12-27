@@ -11,8 +11,6 @@ export interface KeyboardTraversalOptions {
    * panel. Otherwise Escape is left untouched for the host's layered escape
    * ownership (dialogs, surfaces, dictation and abort confirmation). */
   readonly onEscape?: (event: KeyboardEvent) => boolean;
-  /** Wrap at the first/last control. Defaults to true. */
-  readonly wrap?: boolean;
 }
 
 export interface FocusSnapshot {
@@ -66,18 +64,44 @@ function isDisabled(node: HTMLElement): boolean {
   return false;
 }
 
+/** True when an element's own inline style or computed style hides it. */
+function styleHides(node: HTMLElement): boolean {
+  const inline = node.style;
+  if (inline && (inline.display === "none" || inline.visibility === "hidden" || inline.visibility === "collapse")) return true;
+  const view = node.ownerDocument?.defaultView;
+  if (!view || typeof view.getComputedStyle !== "function") return false;
+  try {
+    const computed = view.getComputedStyle(node);
+    if (!computed) return false;
+    return computed.display === "none" || computed.visibility === "hidden" || computed.visibility === "collapse";
+  } catch {
+    return false;
+  }
+}
+
+function hiddenElement(node: HTMLElement): boolean {
+  return node.hasAttribute?.("hidden") === true
+    || attribute(node, "aria-hidden") === "true"
+    || attribute(node, "inert") !== null
+    || styleHides(node);
+}
+
+/** Check the element and its ancestors up to root for hidden/inert state. */
+function hasHiddenAncestor(node: HTMLElement, root?: HTMLElement): boolean {
+  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
+    if (hiddenElement(current)) return true;
+    if (root && current === root) break;
+  }
+  return false;
+}
+
 /** True for a focusable candidate that is connected and not hidden/inert. */
 export function isKeyboardFocusable(node: HTMLElement, root?: HTMLElement): boolean {
   if (!node || node.nodeType !== 1) return false;
   if (root && !root.contains(node)) return false;
   if (node.tagName === "INPUT" && (attribute(node, "type") ?? "").toLowerCase() === "hidden") return false;
   if (attribute(node, "contenteditable") === "false") return false;
-  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
-    if (current.hasAttribute?.("hidden") || attribute(current, "aria-hidden") === "true" || attribute(current, "inert") !== null) return false;
-    const style = current.style;
-    if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) return false;
-    if (root && current === root) break;
-  }
+  if (hasHiddenAncestor(node, root)) return false;
   if (isDisabled(node)) return false;
   const tabIndex = attribute(node, "tabindex");
   if (tabIndex !== null && Number(tabIndex) < 0) return false;
@@ -131,7 +155,6 @@ export function attachKeyboardTraversal(
   root: HTMLElement,
   options: KeyboardTraversalOptions = {},
 ): () => void {
-  const wrap = options.wrap !== false;
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -167,8 +190,8 @@ export function attachKeyboardTraversal(
     else {
       const backwards = key === "ArrowUp" || key === "ArrowLeft";
       if (index < 0) next = backwards ? elements.length - 1 : 0;
-      else if (backwards) next = index - 1 < 0 ? (wrap ? elements.length - 1 : 0) : index - 1;
-      else next = index + 1 >= elements.length ? (wrap ? 0 : elements.length - 1) : index + 1;
+      else if (backwards) next = index === 0 ? elements.length - 1 : index - 1;
+      else next = index + 1 >= elements.length ? 0 : index + 1;
     }
     const nextElement = elements[next];
     if (!nextElement || nextElement === target) {
@@ -208,13 +231,7 @@ export function captureFocus(root: HTMLElement): FocusSnapshot {
 
 function canRestore(node: HTMLElement, root: HTMLElement): boolean {
   if (!root.contains(node) || isDisabled(node)) return false;
-  for (let current: HTMLElement | null = node; current; current = current.parentElement) {
-    if (current.hasAttribute?.("hidden") || attribute(current, "aria-hidden") === "true" || attribute(current, "inert") !== null) return false;
-    const style = current.style;
-    if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) return false;
-    if (current === root) break;
-  }
-  return true;
+  return !hasHiddenAncestor(node, root);
 }
 
 /** Restore captured focus when the original element survived; otherwise use
