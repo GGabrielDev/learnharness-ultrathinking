@@ -292,3 +292,55 @@ test("async artifact list, read, and model responses do not steal focus from ano
     ui.unmount();
   }
 });
+
+
+test("artifact list restores owned trigger focus and preserves within-panel focus moves", async () => {
+  const second = { ...artifact, id: "b0c5196b-d169-4969-a57f-e283fb62f213", title: "Second artifact" };
+  let releaseGet!: (result: ArtifactResult) => void;
+  const ui = await setup((request) => {
+    if (request.kind === "list") {
+      return { status: "list", entries: [
+        { status: "artifact", summary: { id: artifact.id, title: artifact.title, createdAt: now } },
+        { status: "artifact", summary: { id: second.id, title: second.title, createdAt: now } },
+      ] };
+    }
+    if (request.kind === "get") return new Promise<ArtifactResult>((resolve) => { releaseGet = resolve; });
+    assert.fail(request.kind);
+  });
+  try {
+    const document = ui.document;
+    let activeElement: HTMLElement | null = null;
+    Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+    const headingFocus: string[] = [];
+    const originalCreate = document.createElement.bind(document);
+    document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+      const node = originalCreate(tag, options);
+      if (tag === "h4" && typeof node.focus === "function") {
+        const focus = node.focus.bind(node);
+        node.focus = () => { headingFocus.push(node.textContent ?? ""); (focus as () => void)(); };
+      }
+      return node;
+    }) as typeof document.createElement;
+
+    const viewSaved = ui.findButton("View saved artifacts")!;
+    activeElement = viewSaved as unknown as HTMLElement;
+    ui.focusEvents.length = 0;
+    viewSaved.click();
+    await tick(); await tick();
+    assert.ok(ui.focusEvents.some((event) => event.text === "View saved artifacts"), "owned list response restores trigger focus");
+
+    const firstRow = ui.findButton(artifact.title)!;
+    const secondRow = ui.findButton(second.title)!;
+    activeElement = firstRow as unknown as HTMLElement;
+    ui.focusEvents.length = 0;
+    firstRow.click();
+    activeElement = secondRow as unknown as HTMLElement;
+    releaseGet({ status: "artifact", artifact, feedback: { status: "ready", entries: [] } });
+    await tick(); await tick();
+    assert.deepEqual(headingFocus, [], "response does not replace moved within-panel focus with a heading");
+    assert.equal(ui.focusEvents.length, 0, "no button focus is stolen while focus moved to another row");
+    assert.equal(activeElement, secondRow, "moved within-panel focus remains the learner's focus");
+  } finally {
+    ui.unmount();
+  }
+});

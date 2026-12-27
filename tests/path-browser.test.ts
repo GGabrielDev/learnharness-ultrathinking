@@ -6,7 +6,7 @@ import { BROWSER_OPERATION, PAGE_SIZE } from "../src/browser.ts";
 import type { BrowserNode, BrowserRequest, BrowserResult } from "../src/browser.ts";
 import { mountPathBrowser } from "../src/path-browser.ts";
 import { PRACTICE_OPERATION } from "../src/practice.ts";
-import type { PlanRequest, PlanResult } from "../src/practice.ts";
+import type { PlanRequest, PlanResult, PracticePlan } from "../src/practice.ts";
 import { assertPanes } from "./pane-assertions.ts";
 
 const list = (...ids: string[]): BrowserResult => ({ status: "list", page: { items: ids.map((id) => ({ id, title: id })), total: ids.length } });
@@ -360,4 +360,74 @@ test("async path list replacement does not reclaim focus moved outside the view"
   assert.equal(activeElement, external, "late path list does not steal outside focus");
   assert.equal(focusCalls.includes("select"), false, "replacement select is not focused after focus moved outside");
   view.unmount();
+});
+
+
+const savedPlan: PracticePlan = {
+  id: "f0c5196b-d169-4969-a57f-e283fb62f213", schemaVersion: 1, revision: 1,
+  pathId: "path-a", nodeId: "node-path-a", unitTitle: "path-a", objective: "Describe the transfer from memory",
+  method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "",
+  createdAt: "2026-01-15T10:00:00.000Z", updatedAt: "2026-01-15T10:00:00.000Z",
+};
+
+async function openCreatePlanPending() {
+  let release!: (result: PlanResult) => void;
+  const view = setup(async (input) => normal(input), () => new Promise<PlanResult>((resolve) => { release = resolve; }));
+  await tick();
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  const document = view.container.ownerDocument;
+  let activeElement: HTMLElement | null = null;
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+  const focusCalls: string[] = [];
+  const originalCreate = document.createElement.bind(document);
+  document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+    const node = originalCreate(tag, options);
+    if (typeof node.focus === "function") {
+      const focus = node.focus.bind(node);
+      node.focus = (...args: unknown[]) => {
+        focusCalls.push(tag);
+        (focus as (...values: unknown[]) => void)(...args);
+      };
+    }
+    return node;
+  }) as typeof document.createElement;
+  view.click("Create practice plan");
+  const form = view.container.querySelector("form")!;
+  const textarea = form.querySelector("textarea") as unknown as HTMLElement & { value: string };
+  textarea.value = "Describe the transfer from memory";
+  activeElement = textarea;
+  view.submit(form);
+  return { view, document, release: () => release({ status: "plan", plan: savedPlan }), focusCalls, external: () => {
+    const external = document.createElement("button") as unknown as HTMLElement;
+    external.textContent = "External control";
+    view.container.append(external as unknown as Node);
+    return external;
+  }, setActive: (node: HTMLElement | null) => { activeElement = node; } };
+}
+
+test("create-plan save does not steal focus moved outside the create panel", async () => {
+  const run = await openCreatePlanPending();
+  try {
+    const external = run.external();
+    run.setActive(external);
+    run.focusCalls.length = 0;
+    run.release();
+    await tick(); await tick();
+    assert.match(run.view.text(), /Practice plan saved/);
+    assert.deepEqual(run.focusCalls.filter((tag) => tag === "button"), [], "no saved-state button is focused when focus moved outside");
+    assert.equal(run.document.activeElement, external);
+  } finally { run.view.unmount(); }
+});
+
+test("create-plan save focuses the saved-state action when the form still owns focus", async () => {
+  const run = await openCreatePlanPending();
+  try {
+    run.focusCalls.length = 0;
+    run.release();
+    await tick(); await tick();
+    assert.match(run.view.text(), /Practice plan saved/);
+    assert.ok(run.focusCalls.includes("button"), "the saved-state View saved practice plans button receives focus");
+  } finally { run.view.unmount(); }
 });

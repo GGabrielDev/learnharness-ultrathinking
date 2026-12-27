@@ -4,9 +4,8 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
 import { mountExperiments } from "./experiment-view.ts";
-import { afterDictation, createFieldDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
-import { attachKeyboardTraversal, captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
-import { appendDictatedText } from "./text.ts";
+import { afterDictation, bindDictatedField, createFieldDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
+import { attachKeyboardTraversal, captureFocus, restoreFocusIfOwned, type FocusSnapshot } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
@@ -39,7 +38,7 @@ export function planEditor(
     submitLabel: string;
     live: () => boolean;
     save: (fields: PlanFields) => Promise<PlanResult>;
-    saved: (plan: PracticePlan) => void;
+    saved: (plan: PracticePlan, focus: FocusSnapshot) => void;
     cancel?: () => void;
     dictation?: FieldDictation;
   },
@@ -64,10 +63,12 @@ export function planEditor(
     control.value = initial;
     control.required = required;
     label(name, control);
-    options.dictation?.bind(control, (transcript) => {
-      if (!options.live() || control.disabled) return;
-      const next = appendDictatedText(control.value, transcript, limit);
-      if (next !== control.value) control.value = next;
+    bindDictatedField(options.dictation, control, {
+      live: options.live,
+      disabled: () => control.disabled,
+      limit,
+      read: () => control.value,
+      write: (next) => { control.value = next; },
     });
     return control;
   }
@@ -112,6 +113,7 @@ export function planEditor(
   });
 
   async function save(draft: PlanFields): Promise<void> {
+    const focus = captureFocus(form);
     saving = true;
     fields.disabled = true;
     message.textContent = "Saving practice plan…";
@@ -120,7 +122,7 @@ export function planEditor(
       if (!options.live()) return;
       if (result.status === "plan") {
         message.textContent = "Practice plan saved.";
-        options.saved(result.plan);
+        options.saved(result.plan, focus);
       } else {
         message.textContent = planStatusText[result.status === "list" ? "unavailable" : result.status];
       }

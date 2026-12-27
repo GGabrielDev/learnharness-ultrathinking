@@ -1,8 +1,8 @@
 import type { PluginFrontendContext, PluginWidgetHandle, PluginDisclosureProps } from "learnharness-plugin-api";
-import type { FieldDictation } from "./field-dictation.ts";
+import { bindDictatedField, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
 import { captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
-import { appendDictatedText, clipText } from "./text.ts";
+import { clipText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   DIRECT_OPERATION, DIRECT_TASKS, DIRECT_LIMITS, EXTERNAL_SOURCES, directStatusText, newTask, readDirectRequest,
@@ -207,9 +207,11 @@ export function mountDirectPractice(
         ? fieldScope.textarea(host, { label, value, rows: 3, onChange: change })
         : fieldScope.input(host, { label, value, onChange: change });
       if (multiline) {
-        options.dictation?.bind(host, (transcript) => {
-          if (!active() || !draft || draft.saving || !live()) return;
-          change(appendDictatedText(current, transcript, limit));
+        bindDictatedField(options.dictation, host, {
+          live: () => active() && !!draft && !draft.saving && live(),
+          limit,
+          read: () => current,
+          write: (next) => { change(next); },
         });
       }
     }

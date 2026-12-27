@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import { appendDictatedText, clipText, createFieldDictation, mountDictationHost } from "../src/field-dictation.ts";
+import { appendDictatedText, bindDictatedField, clipText, createFieldDictation, mountDictationHost, type FieldDictation } from "../src/field-dictation.ts";
 import { createHostUiDouble } from "./host-double.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -158,4 +158,93 @@ test("shared dictation host helper mounts one classed control with optional plac
   assert.equal(mountDictationHost(unsupported, toolbar), null);
   dictation.dispose();
   unsupported.dispose();
+});
+
+
+test("bindDictatedField applies live/disabled guards and bounded append", () => {
+  const { document } = parseHTML("<main><textarea id='field'></textarea></main>");
+  const field = document.querySelector("#field") as unknown as HTMLElement;
+  let listener: ((text: string) => void) | undefined;
+  const dictation = {
+    available: true,
+    mount() {},
+    bind(_target: HTMLElement, append: (text: string) => void) { listener = append; return () => { listener = undefined; }; },
+    finish: async () => {},
+    dispose() {},
+  } satisfies FieldDictation;
+  let value = "abc";
+  let live = true;
+  let disabled = false;
+  const writes: string[] = [];
+  const unbind = bindDictatedField(dictation, field, {
+    live: () => live,
+    disabled: () => disabled,
+    limit: 6,
+    read: () => value,
+    write: (next) => { value = next; writes.push(next); },
+  });
+  listener?.("defgh");
+  assert.equal(value, "abc de");
+  assert.deepEqual(writes, ["abc de"]);
+  live = false;
+  listener?.("ignored");
+  assert.equal(value, "abc de");
+  live = true;
+  disabled = true;
+  listener?.("ignored too");
+  assert.equal(value, "abc de");
+  disabled = false;
+  listener?.("");
+  assert.equal(writes.length, 1, "empty transcript does not rewrite");
+  unbind();
+  assert.equal(listener, undefined);
+});
+
+test("dictation cancels when the last target leaves and never delivers afterwards", async () => {
+  const { document, Event } = parseHTML("<main><textarea id='field'></textarea></main>");
+  const root = document.querySelector("main")! as unknown as HTMLElement;
+  let cancelCalls = 0;
+  let disabled: boolean | undefined;
+  let onTranscript: ((text: string) => void) | undefined;
+  const ctx = {
+    ui: {
+      mountDictation(_host: HTMLElement, props: { disabled?: boolean; onTranscript: (text: string) => void }) {
+        disabled = props.disabled;
+        onTranscript = props.onTranscript;
+        return {
+          update(next: { disabled?: boolean }) { if (next.disabled !== undefined) disabled = next.disabled; },
+          cancel() { cancelCalls += 1; },
+          dispose() {},
+          toggle() {},
+          finish() { return Promise.resolve(); },
+        };
+      },
+    },
+  } as unknown as PluginFrontendContext;
+  const dictation = createFieldDictation(ctx, { root, signal: new AbortController().signal });
+  const host = document.createElement("span") as unknown as HTMLElement;
+  root.append(host);
+  dictation.mount(host);
+  const field = document.querySelector("#field") as unknown as HTMLElement;
+  const received: string[] = [];
+  const unbind = dictation.bind(field, (text) => received.push(text));
+  assert.equal(disabled, false);
+  onTranscript?.("kept");
+  await tick();
+  assert.deepEqual(received, ["kept"]);
+  unbind();
+  assert.equal(disabled, true);
+  assert.equal(cancelCalls, 1, "removing the final target cancels active host recording");
+  onTranscript?.("dropped");
+  await tick();
+  assert.deepEqual(received, ["kept"], "no speech is delivered without a destination");
+
+  const unbindAgain = dictation.bind(field, (text) => received.push(text));
+  assert.equal(disabled, false);
+  field.remove();
+  root.dispatchEvent(new Event("focusin", { bubbles: true }) as unknown as Event);
+  assert.equal(cancelCalls, 2, "pruning a removed final target also cancels recording");
+  assert.equal(disabled, true);
+  unbindAgain();
+  dictation.dispose();
 });

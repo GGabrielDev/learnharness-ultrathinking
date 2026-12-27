@@ -465,7 +465,8 @@ and experiments), Diagnostics, and the in-session companion:
   plan panel returns to its opener).
 - Every interactive control has a visible `:focus-visible` ring. In-view
   updates restore the previously focused control or its stable replacement and
-  never steal focus when the view did not own it.
+  never steal focus when the view did not own it; asynchronous list, plan,
+  attempt, artifact, and model responses check ownership again when they land.
 
 Declarative app-wide action shortcuts:
 
@@ -477,7 +478,8 @@ Declarative app-wide action shortcuts:
 Native dictation uses one `ctx.ui.mountDictation` control per view, mounted only
 when the host exposes that public capability. The control stays disabled until at
 least one bound text field exists in the view, and re-disables when all bound
-fields leave, so speech is never accepted without a destination. Speech appends
+fields leave; an active recording is cancelled if its last destination
+disappears, so speech is never accepted without a destination. Speech appends
 to the most recently focused multiline field (or the first bound field when none
 was focused yet), in
 the Browse plan form, Saved practice plan form, attempt answers and completion

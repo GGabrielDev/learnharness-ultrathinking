@@ -3,7 +3,7 @@ import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
 import { createFieldDictation, mountDictationHost } from "./field-dictation.ts";
-import { attachKeyboardTraversal, captureFocus, focusFirstKeyboard, focusStillOwned, restoreFocusIfOwned, type FocusSnapshot } from "./keyboard.ts";
+import { attachKeyboardTraversal, captureFocus, focusClaimable, focusFirstKeyboard, focusStillOwned, restoreFocusIfOwned, type FocusSnapshot } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
@@ -300,13 +300,14 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
           dictation,
           live: () => live() && createPlanHost.contains(form),
           save: (fields) => ctx.call<PlanResult>(PRACTICE_OPERATION, { kind: "create", unit, fields }),
-          saved() {
+          saved(_saved, saveFocus) {
+            const focusOwned = focusClaimable(body, saveFocus);
             cancelCreateForm = undefined;
             const feedback = element("p", "Practice plan saved.");
             feedback.setAttribute("role", "status");
             createPlanHost.replaceChildren(feedback, button("View saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)));
             create.disabled = false;
-            createPlanHost.querySelector("button")?.focus();
+            if (focusOwned) createPlanHost.querySelector("button")?.focus();
           },
           cancel: close,
         });

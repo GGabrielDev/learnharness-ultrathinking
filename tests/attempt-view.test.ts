@@ -149,3 +149,54 @@ test("generated-attempt focus moves to the first answer only while the panel own
     assert.equal(view.focusCalls.some((node) => node.tagName === "TEXTAREA"), true, "the focused Generate trigger moves to the first answer");
   } finally { view.unmount(); }
 });
+
+
+test("attempt list and failure responses restore focus only while the panel owns it", async () => {
+  let releaseList!: (result: AttemptResult) => void;
+  let releaseGenerate!: (result: AttemptResult) => void;
+  const view = await setup((request) => {
+    if (request.kind === "list") return new Promise<AttemptResult>((resolve) => { releaseList = resolve; });
+    if (request.kind === "generate") return new Promise<AttemptResult>((resolve) => { releaseGenerate = resolve; });
+    return { status: "attempt", attempt: completed };
+  });
+  try {
+    const { document } = view;
+    let activeElement: HTMLElement | null = null;
+    Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+    const external = document.createElement("button") as unknown as HTMLElement;
+    external.textContent = "External control";
+    view.container.append(external as unknown as Node);
+    const history = view.button("View saved attempts") as unknown as HTMLElement;
+
+    activeElement = history;
+    view.focusCalls.length = 0;
+    history.click();
+    releaseList({ status: "list", entries: [{ status: "attempt", summary: completed }] });
+    await tick(); await tick();
+    assert.ok(view.focusCalls.includes(history), "owned list response restores focus to the surviving trigger");
+
+    view.focusCalls.length = 0;
+    activeElement = history;
+    history.click();
+    activeElement = external;
+    releaseList({ status: "list", entries: [] });
+    await tick(); await tick();
+    assert.equal(view.focusCalls.length, 0, "list response does not steal focus moved outside the panel");
+
+    const generate = view.button("Generate prompts") as unknown as HTMLElement;
+    view.focusCalls.length = 0;
+    activeElement = generate;
+    generate.click();
+    releaseGenerate({ status: "unavailable" });
+    await tick(); await tick();
+    assert.ok(view.focusCalls.includes(generate), "owned failure restores focus to the surviving trigger");
+
+    view.focusCalls.length = 0;
+    activeElement = generate;
+    generate.click();
+    activeElement = external;
+    releaseGenerate({ status: "unavailable" });
+    await tick(); await tick();
+    assert.equal(view.focusCalls.length, 0, "failure response does not steal focus moved outside the panel");
+  } finally { view.unmount(); }
+});

@@ -1,10 +1,9 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, artifactStatusText, CRITIQUE_RUBRIC, MANUAL_SOURCES, PROVENANCE_LABELS, readArtifactRequest } from "./artifacts.ts";
 import type { ArtifactKey, ArtifactRequest, ArtifactResult } from "./artifacts.ts";
-import { afterDictation, type FieldDictation } from "./field-dictation.ts";
-import { hasOutsideFocus } from "./keyboard.ts";
+import { afterDictation, bindDictatedField, type FieldDictation } from "./field-dictation.ts";
+import { captureFocus, focusClaimable, hasOutsideFocus, restoreFocusOrFallback } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
-import { appendDictatedText } from "./text.ts";
 import type { PracticePlan } from "./practice.ts";
 
 const savedMessages: Partial<Record<ArtifactRequest["kind"], string>> = {
@@ -38,10 +37,12 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     input.required = true;
     input.rows = rows;
     label(fields, `${title} (${limit.toLocaleString()} characters max)`, input);
-    options.dictation?.bind(input, (transcript) => {
-      if (!options.live() || input.disabled) return;
-      const next = appendDictatedText(input.value, transcript, limit);
-      if (next !== input.value) input.value = next;
+    bindDictatedField(options.dictation, input, {
+      live: options.live,
+      disabled: () => input.disabled,
+      limit,
+      read: () => input.value,
+      write: (next) => { input.value = next; },
     });
     return input;
   }
@@ -69,11 +70,11 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     });
     parent.append(node);
   }
-  function outputHeading(text: string, focusAllowed = true): void {
+  function outputHeading(text: string): HTMLHeadingElement {
     const title = el("h4", text);
     title.tabIndex = -1;
     detailsBody.replaceChildren(title);
-    if (focusAllowed) title.focus();
+    return title;
   }
   function controlHeading(text: string, focusAllowed = true): void {
     const title = el("h4", text);
@@ -122,16 +123,18 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     if (!options.live() || busy) return;
     const request = readArtifactRequest(input);
     if (!request) { status.textContent = artifactStatusText.invalid; return; }
+    const focus = captureFocus(panel);
     busy = true;
     const disabledFieldsets = [actions, ...formHost.querySelectorAll("fieldset")];
     for (const field of disabledFieldsets) field.disabled = true;
     status.textContent = waiting;
     let focusTarget: HTMLElement | undefined;
-    let focusAllowed = false;
+    let focusFallback: HTMLElement | null = null;
+    let focusOwned = false;
     try {
       const result = await ctx.call<ArtifactResult>(ARTIFACT_OPERATION, request);
       if (!options.live()) return;
-      focusAllowed = !hasOutsideFocus(panel);
+      focusOwned = focusClaimable(panel, focus);
       if (result.status === "model" && modelTarget && request.kind === "model") {
         const { model } = result;
         const run = button(`Request AI critique with ${model.provider} / ${model.id}`, () => {
@@ -141,10 +144,10 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         focusTarget = run;
         status.textContent = "Configured model found. Request critique to send the saved artifact text.";
       } else if (result.status === "list") {
-        renderList(request.planId, result.entries, focusAllowed);
+        focusFallback = renderList(request.planId, result.entries);
         status.textContent = "";
       } else if (result.status === "artifact") {
-        renderArtifact(result, focusAllowed);
+        focusFallback = renderArtifact(result);
         status.textContent = savedMessages[request.kind] ?? "Artifact loaded.";
       } else {
         if (result.status === "model_unavailable" && request.kind === "critique" && modelTarget) {
@@ -153,17 +156,23 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         status.textContent = artifactStatusText[result.status === "model" ? "unavailable" : result.status];
       }
     } catch {
-      if (options.live()) status.textContent = artifactStatusText.unavailable;
+      if (options.live()) {
+        focusOwned = focusClaimable(panel, focus);
+        status.textContent = artifactStatusText.unavailable;
+      }
     } finally {
       busy = false;
       if (options.live()) {
         for (const field of disabledFieldsets) field.disabled = false;
-        if (focusAllowed) focusTarget?.focus();
+        if (focusOwned) {
+          if (focusTarget) focusTarget.focus();
+          else restoreFocusOrFallback(panel, focus, focusFallback);
+        }
       }
     }
   }
 
-  function renderList(planId: string, entries: Extract<ArtifactResult, { status: "list" }>["entries"], focusAllowed: boolean): void {
+  function renderList(planId: string, entries: Extract<ArtifactResult, { status: "list" }>["entries"]): HTMLHeadingElement {
     listHost.replaceChildren();
     formHost.replaceChildren();
     const heading = el("h4", "Saved artifacts");
@@ -172,8 +181,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     detailsBody.replaceChildren();
     if (!entries.length) {
       detailsBody.append(el("p", "No saved artifacts yet."));
-      if (focusAllowed) heading.focus();
-      return;
+      return heading;
     }
     const list = el("ul");
     for (const entry of entries) {
@@ -188,7 +196,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     }
     listHost.append(list);
     detailsBody.append(el("p", "Choose a saved artifact in the interactive pane to read its content and feedback."));
-    if (focusAllowed) heading.focus();
+    return heading;
   }
 
   function renderModelCheck(target: HTMLElement, { planId, id }: ArtifactKey): HTMLButtonElement {
@@ -197,15 +205,15 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     return check;
   }
 
-  function renderArtifact({ artifact, feedback }: Extract<ArtifactResult, { status: "artifact" }>, focusAllowed: boolean): void {
+  function renderArtifact({ artifact, feedback }: Extract<ArtifactResult, { status: "artifact" }>): HTMLHeadingElement {
     const { planId, id } = artifact;
     listHost.replaceChildren();
     formHost.replaceChildren();
-    outputHeading(artifact.title, focusAllowed);
+    const heading = outputHeading(artifact.title);
     const work = el("pre", artifact.text);
     work.className = "ultrathinking-artifact-text";
     detailsBody.append(work, el("h4", "Learner-reported evidence (not independently verified)"), el("p", artifact.evidence), el("h4", "Feedback"));
-    if (feedback.status !== "ready") { detailsBody.append(el("p", artifactStatusText[feedback.status])); return; }
+    if (feedback.status !== "ready") { detailsBody.append(el("p", artifactStatusText[feedback.status])); return heading; }
     if (!feedback.entries.length) detailsBody.append(el("p", "No feedback saved for this artifact."));
     for (const item of feedback.entries) {
       const source = PROVENANCE_LABELS[item.provenance];
@@ -258,6 +266,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
       renderModelCheck(modelTarget, artifact);
       formHost.append(controls);
     }
+    return heading;
   }
 
   return panel;

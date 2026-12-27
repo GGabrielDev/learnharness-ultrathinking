@@ -1,9 +1,8 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ATTEMPT_LIMITS, ATTEMPT_OPERATION, PRACTICE_FORMATS, attemptStatusText } from "./attempt.ts";
 import type { AttemptRequest, AttemptResult, PracticeAttempt, PracticeFormat } from "./attempt.ts";
-import { afterDictation, type FieldDictation } from "./field-dictation.ts";
-import { captureFocus, focusStillOwned, restoreFocus } from "./keyboard.ts";
-import { appendDictatedText } from "./text.ts";
+import { afterDictation, bindDictatedField, type FieldDictation } from "./field-dictation.ts";
+import { captureFocus, focusClaimable, restoreFocusOrFallback } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
@@ -68,19 +67,23 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
     const answers = attempt.prompts.map((prompt, index) => {
       const field = textarea(ATTEMPT_LIMITS.answer);
       fields.append(label(`${index + 1}. ${prompt}`, field));
-      options.dictation?.bind(field, (transcript) => {
-        if (!options.live() || field.disabled) return;
-        const next = appendDictatedText(field.value, transcript, ATTEMPT_LIMITS.answer);
-        if (next !== field.value) field.value = next;
+      bindDictatedField(options.dictation, field, {
+        live: options.live,
+        disabled: () => field.disabled,
+        limit: ATTEMPT_LIMITS.answer,
+        read: () => field.value,
+        write: (next) => { field.value = next; },
       });
       return field;
     });
     const evidence = textarea(ATTEMPT_LIMITS.evidence);
     fields.append(label("Completion evidence — what did you produce or check?", evidence));
-    options.dictation?.bind(evidence, (transcript) => {
-      if (!options.live() || evidence.disabled) return;
-      const next = appendDictatedText(evidence.value, transcript, ATTEMPT_LIMITS.evidence);
-      if (next !== evidence.value) evidence.value = next;
+    bindDictatedField(options.dictation, evidence, {
+      live: options.live,
+      disabled: () => evidence.disabled,
+      limit: ATTEMPT_LIMITS.evidence,
+      read: () => evidence.value,
+      write: (next) => { evidence.value = next; },
     });
     const submit = element("button", "Submit attempt and show self-check");
     submit.type = "submit";
@@ -151,31 +154,45 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
     const fieldsets = [...formHost.querySelectorAll("fieldset")];
     for (const field of fieldsets) field.disabled = true;
     status.textContent = waiting;
+    let focusOwned = false;
+    let focusTarget: HTMLElement | null = null;
+    let focusFallback: HTMLElement | null = null;
     try {
       const result = await ctx.call<AttemptResult>(ATTEMPT_OPERATION, input);
       if (!options.live()) return;
+      focusOwned = focusClaimable(panel, focus);
       if (result.status === "attempt") {
         formHost.replaceChildren();
         historyHost.replaceChildren();
         const heading = renderAttemptDetails(result.attempt);
         const firstAnswer = result.attempt.state === "pending" ? renderAttemptForm(result.attempt) : null;
-        if (focusStillOwned(panel, focus)) {
-          if (firstAnswer) firstAnswer.focus();
-          else restoreFocus(panel, focus, heading);
-        }
+        focusTarget = firstAnswer;
+        focusFallback = heading;
         status.textContent = input.kind === "submit" ? "Attempt and evidence saved." : "Attempt loaded.";
       } else if (result.status === "list") {
         formHost.replaceChildren();
         renderList(result.entries, input.planId);
+        focusFallback = historyHost.querySelector<HTMLElement>("button") ?? menu.querySelector<HTMLElement>("button");
         status.textContent = result.entries.length ? "Saved attempts loaded." : "No saved attempts yet.";
-      } else status.textContent = attemptStatusText[result.status];
+      } else {
+        focusFallback = menu.querySelector<HTMLElement>("button");
+        status.textContent = attemptStatusText[result.status];
+      }
     } catch {
-      if (options.live()) status.textContent = attemptStatusText.unavailable;
+      if (options.live()) {
+        focusOwned = focusClaimable(panel, focus);
+        focusFallback = menu.querySelector<HTMLElement>("button");
+        status.textContent = attemptStatusText.unavailable;
+      }
     } finally {
       busy = false;
       if (options.live()) {
         menu.disabled = false;
         for (const field of fieldsets) field.disabled = false;
+        if (focusOwned) {
+          if (focusTarget) focusTarget.focus({ preventScroll: true });
+          else restoreFocusOrFallback(panel, focus, focusFallback);
+        }
       }
     }
   }

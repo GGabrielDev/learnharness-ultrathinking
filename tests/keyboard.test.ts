@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import {
-  attachKeyboardTraversal, captureFocus, focusFirstKeyboard, focusStillOwned, keyboardFocusableElements, restoreFocus, restoreFocusIfOwned,
+  attachKeyboardTraversal, captureFocus, focusClaimable, focusFirstKeyboard, focusStillOwned, keyboardFocusableElements, restoreFocus, restoreFocusIfOwned, restoreFocusOrFallback,
 } from "../src/keyboard.ts";
 
 function keyEvent(Event: new (type: string, init?: { bubbles?: boolean; cancelable?: boolean }) => Event, key: string, extra: Record<string, unknown> = {}) {
@@ -249,4 +249,27 @@ test("computed-style hidden controls are skipped by traversal and refused by foc
   assert.equal(restoreFocus(root, { element: hidden, key: null }, $("#a")), true);
   assert.equal(focused.at(-1), "a", "restoration uses the fallback instead of a computed-hidden control");
   detach();
+});
+
+
+test("focusClaimable and restoreFocusOrFallback respect neutral, owned, moved, and outside focus", () => {
+  const { document, root, $ } = setup(`<button id="a">A</button><button id="b">B</button>`);
+  const focused: string[] = [];
+  for (const node of root.querySelectorAll("button")) (node as HTMLElement).focus = () => { focused.push(node.id); };
+  let active: HTMLElement | null = document.body as unknown as HTMLElement;
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => active });
+  const snapshotA = { element: $("#a") as unknown as HTMLElement, key: "button:A" };
+  assert.equal(focusClaimable(root, { element: null, key: null }), true, "neutral body can claim focus");
+  assert.equal(focusClaimable(root, snapshotA), true, "neutral body still restores a captured control");
+  active = $("#a");
+  assert.equal(focusClaimable(root, snapshotA), true, "the captured in-view control still owns focus");
+  active = $("#b");
+  assert.equal(focusClaimable(root, snapshotA), false, "moved in-view control is respected");
+  assert.equal(focusClaimable(root, { element: null, key: null }), false, "unknown in-view focus is not replaced");
+  active = document.createElement("button") as unknown as HTMLElement;
+  assert.equal(focusClaimable(root, snapshotA), false, "outside focus is never claimable");
+  assert.equal(focusClaimable(root, { element: null, key: null }), false, "outside focus is not claimable without a snapshot");
+  const fallback = $("#b");
+  assert.equal(restoreFocusOrFallback(root, { element: null, key: null }, fallback), true);
+  assert.deepEqual(focused, ["b"], "fallback focuses when no snapshot exists but ownership was confirmed");
 });

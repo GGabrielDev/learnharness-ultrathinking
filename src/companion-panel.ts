@@ -4,10 +4,10 @@ import type {
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createCaptureDrafts, type CaptureDraft, type CaptureDrafts } from "./capture-drafts.ts";
-import { createFieldDictation, finishDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
+import { bindDictatedField, createFieldDictation, finishDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi } from "./host-ui.ts";
 import { attachKeyboardTraversal, captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
-import { appendDictatedText, clipText } from "./text.ts";
+import { clipText } from "./text.ts";
 import { createDirectDrafts, mountDirectPractice, type DirectDrafts } from "./direct-practice-view.ts";
 import { EXCERPT_INTENTS, EXCERPT_INTENT_LABELS, EXCERPT_LIMITS, EXCERPT_OPERATION, excerptStatusText, isExcerptToken } from "./excerpts.ts";
 import type { ExcerptRecord, ExcerptRequest, ExcerptResult } from "./excerpts.ts";
@@ -531,12 +531,15 @@ function mountCompanionPanel(
         refreshSave();
       },
     });
-    dictation?.bind(noteHost, (transcript) => {
-      if (!live()) return;
-      const next = appendDictatedText(draft.note, transcript, EXCERPT_LIMITS.note);
-      drafts.update(sessionId, draft.key, { note: next });
-      noteInput.update({ value: next });
-      refreshSave();
+    bindDictatedField(dictation, noteHost, {
+      live,
+      limit: EXCERPT_LIMITS.note,
+      read: () => draft.note,
+      write: (next) => {
+        drafts.update(sessionId, draft.key, { note: next });
+        noteInput.update({ value: next });
+        refreshSave();
+      },
     });
 
     const ackHost = el("div");

@@ -260,6 +260,18 @@ export function focusStillOwned(root: HTMLElement, snapshot: FocusSnapshot): boo
   return false;
 }
 
+/** True when async in-view focus may be restored/replaced: neutral body or
+ * root focus is claimable, a captured control/key still owns focus, and
+ * focus moved outside or to a different in-view control is respected. */
+export function focusClaimable(root: HTMLElement, snapshot: FocusSnapshot): boolean {
+  const document = root.ownerDocument;
+  const active = document.activeElement as HTMLElement | null;
+  if (!active || active === document.body || active === document.documentElement || active === root) return true;
+  if (!root.contains(active)) return false;
+  if (!snapshot.element && !snapshot.key) return false;
+  return focusStillOwned(root, snapshot);
+}
+
 /** Restore captured focus when the original element survived; otherwise use
  * the same stable key, then the optional fallback. Never steals focus when
  * the view did not own it. */
@@ -294,6 +306,21 @@ export function restoreFocusIfOwned(
 ): boolean {
   if (!focusStillOwned(root, snapshot)) return false;
   return restoreFocus(root, snapshot, fallback);
+}
+
+/** Restore focus or focus a newly rendered fallback after async ownership was
+ * confirmed with focusClaimable. */
+export function restoreFocusOrFallback(
+  root: HTMLElement,
+  snapshot: FocusSnapshot,
+  fallback?: HTMLElement | null,
+): boolean {
+  if (restoreFocus(root, snapshot, fallback)) return true;
+  if (fallback && canRestore(fallback, root)) {
+    fallback.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
 }
 
 /** Focus the first available control in root, if any. */

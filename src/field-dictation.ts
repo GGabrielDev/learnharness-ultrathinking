@@ -1,6 +1,7 @@
 /** One native dictation control per view, routed to the last focused text
  * field. Uses only the public LearnHarness plugin UI API. */
 import type { PluginDictationHandle, PluginFrontendContext } from "learnharness-plugin-api";
+import { appendDictatedText } from "./text.ts";
 
 export { appendDictatedText, clipText } from "./text.ts";
 
@@ -21,6 +22,33 @@ export interface FieldDictation {
 export interface FieldDictationOptions {
   readonly root: HTMLElement;
   readonly signal: AbortSignal;
+}
+
+export interface DictatedFieldBinding {
+  /** Whether the field is still eligible for learner input. */
+  readonly live: () => boolean;
+  /** Optional disabled guard (native fields, saving forms). */
+  readonly disabled?: () => boolean;
+  /** Maximum UTF-16 length for the field, enforced without splitting pairs. */
+  readonly limit?: number;
+  readonly read: () => string;
+  readonly write: (next: string) => void;
+}
+
+/** Bind one field target to optional shared view dictation with a live guard,
+ * bounded append, and change detection. */
+export function bindDictatedField(
+  dictation: FieldDictation | undefined,
+  target: HTMLElement,
+  binding: DictatedFieldBinding,
+): () => void {
+  if (!dictation) return () => {};
+  return dictation.bind(target, (transcript) => {
+    if (!binding.live() || binding.disabled?.()) return;
+    const current = binding.read();
+    const next = appendDictatedText(current, transcript, binding.limit);
+    if (next !== current) binding.write(next);
+  });
 }
 
 export interface DictationHostOptions {
@@ -83,11 +111,21 @@ export function createFieldDictation(ctx: PluginFrontendContext, options: FieldD
   let handle: PluginDictationHandle | undefined;
   let disposed = false;
   let mounted = false;
+  let hadBindings = false;
 
   const updateControl = () => {
     if (!handle || disposed) return;
+    const empty = bindings.size === 0;
+    if (empty && hadBindings) {
+      try {
+        handle.cancel();
+      } catch {
+        /* Cancellation is cooperative; the host owns the mounted control. */
+      }
+    }
+    hadBindings = !empty;
     try {
-      handle.update({ disabled: bindings.size === 0 });
+      handle.update({ disabled: empty });
     } catch {
       /* The host owns the mounted control; a raced update must not break the view. */
     }
@@ -131,6 +169,7 @@ export function createFieldDictation(ctx: PluginFrontendContext, options: FieldD
     observer?.disconnect();
     bindings.clear();
     active = null;
+    hadBindings = false;
     handle?.cancel();
     handle?.dispose();
     handle = undefined;
@@ -159,9 +198,11 @@ export function createFieldDictation(ctx: PluginFrontendContext, options: FieldD
           disabled: bindings.size === 0,
           onTranscript(text) { deliver(text); },
         }, { signal });
+        hadBindings = bindings.size > 0;
       } catch {
         mounted = false;
         handle = undefined;
+        hadBindings = false;
       }
     },
     bind(target, append) {

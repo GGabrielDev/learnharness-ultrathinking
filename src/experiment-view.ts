@@ -2,10 +2,10 @@ import type {
   PluginButtonProps, PluginConfidencePickerProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
   PluginFrontendContext, PluginInputProps, PluginSelectProps, PluginTextareaProps, PluginWidgetHandle,
 } from "learnharness-plugin-api";
-import { finishDictation, type FieldDictation } from "./field-dictation.ts";
+import { bindDictatedField, finishDictation, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
 import { captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
-import { appendDictatedText, clipText } from "./text.ts";
+import { clipText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_LIMITS, EXPERIMENT_METHOD_LABELS, EXPERIMENT_OPERATION,
@@ -902,9 +902,11 @@ export function mountExperiments(
       label, value: getValue(), rows, disabled: mutationsBlocked(),
       onChange: apply,
     });
-    options.dictation?.bind(host, (transcript) => {
-      if (!live()) return;
-      apply(appendDictatedText(getValue(), transcript, max));
+    bindDictatedField(options.dictation, host, {
+      live,
+      limit: max,
+      read: getValue,
+      write: (next) => { apply(next); },
     });
     fieldHandles.push(handle);
     return handle;
