@@ -133,7 +133,7 @@ test("registers public SDK contributions, icon-only session placement, keyboard-
   const action = double.actions.get(COMPANION_ACTION_ID);
   assert.ok(action);
   assert.equal(action.name, "Open Ultrathinking companion");
-  assert.deepEqual(action.shortcut, { scope: { sessions: [...SESSION_KINDS] } });
+  assert.deepEqual(action.shortcut, { scope: { sessions: [...SESSION_KINDS] }, defaultBinding: "alt+shift+u" });
 
   const target = surfaceTarget();
   await action.run({ placement: "top-bar", surface: "session", sessionId: "chat-1", kind: "teaching", surfaceTarget: target, view: {} } as never);

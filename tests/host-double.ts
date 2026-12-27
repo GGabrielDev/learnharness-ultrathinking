@@ -2,8 +2,9 @@
  * tests exercise the same public ctx.ui methods and signal scope as a host. */
 import type {
   PluginBadgeProps, PluginButtonProps, PluginCheckboxProps, PluginConfidencePickerProps, PluginConfidenceReadoutProps,
-  PluginDisclosureProps, PluginFocusableWidgetHandle, PluginHighlightCodeProps, PluginHighlightCodeResult, PluginInputProps,
-  PluginMarkdownProps, PluginPopoverProps, PluginSelectProps, PluginTextareaProps, PluginUi, PluginWidgetOptions,
+  PluginDictationHandle, PluginDictationProps, PluginDisclosureProps, PluginFocusableWidgetHandle, PluginHighlightCodeProps,
+  PluginHighlightCodeResult, PluginInputProps, PluginMarkdownProps, PluginPopoverProps, PluginSelectProps,
+  PluginTextareaProps, PluginUi, PluginWidgetOptions,
 } from "learnharness-plugin-api";
 
 export interface HostWidgetRecord {
@@ -103,6 +104,46 @@ export function createHostUiDouble(document: Document): HostUiDouble {
   }
 
   const ui = {
+    mountDictation(container: HTMLElement, props: PluginDictationProps, options: PluginWidgetOptions): PluginDictationHandle {
+      const element = document.createElement("button");
+      element.type = "button";
+      element.textContent = "Dictate";
+      element.setAttribute("aria-label", "Dictate");
+      let current = props;
+      let recording = false;
+      let pending = Promise.resolve();
+      const emit = (text: string) => {
+        if (options.signal.aborted || current.disabled) return;
+        pending = pending.then(() => current.onTranscript(text)).catch(() => undefined);
+      };
+      (element as unknown as { emitDictation?: (text: string) => void }).emitDictation = emit;
+      const base = construct("mountDictation", container, props, options, element, (el, value, active) => {
+        el.addEventListener("click", () => {
+          if (!active() || value().disabled) return;
+          recording = !recording;
+          el.setAttribute("aria-pressed", String(recording));
+        });
+      }, (el, value) => {
+        current = value;
+        (el as HTMLButtonElement).disabled = value.disabled === true;
+        el.setAttribute("aria-pressed", String(recording));
+      }, () => { recording = false; });
+      return {
+        update(next) { base.update(next); },
+        dispose() { recording = false; base.dispose(); },
+        toggle() {
+          if (options.signal.aborted || current.disabled) return;
+          recording = !recording;
+          element.setAttribute("aria-pressed", String(recording));
+        },
+        finish() { return pending; },
+        cancel() {
+          recording = false;
+          element.setAttribute("aria-pressed", "false");
+          pending = Promise.resolve();
+        },
+      };
+    },
     mountButton(container: HTMLElement, props: PluginButtonProps, options: PluginWidgetOptions) {
       const element = document.createElement("button");
       element.type = "button";

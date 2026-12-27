@@ -21,6 +21,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   const disposed: string[] = [];
   const orders = { open: "" };
   const actions = new Map<string, (context: unknown) => void>();
+  const actionEntries = new Map<string, { id: string; name?: string; shortcut?: unknown; run: (context: unknown) => void }>();
   const context = {
     signal: new AbortController().signal,
     registerView(view: PluginView) {
@@ -33,8 +34,9 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
       registrations.push(panel.id);
       return { open() {}, dispose() { disposed.push(panel.id); } };
     },
-    registerAction(entry: { id: string; run: (context: unknown) => void }) {
+    registerAction(entry: { id: string; name?: string; shortcut?: unknown; run: (context: unknown) => void }) {
       actions.set(entry.id, entry.run);
+      actionEntries.set(entry.id, entry);
       registrations.push(entry.id);
       return () => { disposed.push(entry.id); };
     },
@@ -71,7 +73,7 @@ function setup(load: () => Promise<CompanionDiagnostics>) {
   const signal = new AbortController();
   const unmount = views.get("diagnostics")!.mount(container, signal.signal) as () => void;
   return {
-    container, unactivate, unmount, registrations, disposed,
+    container, unactivate, unmount, registrations, disposed, actionEntries,
     openView: () => { actions.get("open-path-browser")?.({}); return orders.open; }, abort: () => signal.abort(),
     check: () => check!(), widgetDisposals: () => widgetDisposals,
   };
@@ -84,6 +86,9 @@ test("places a sidebar action, checks the reader, and can retry a failed request
     return ready;
   });
   assert.equal(view.openView(), "paths");
+  assert.deepEqual(view.actionEntries.get("open-path-browser")?.shortcut, { scope: "app", defaultBinding: "alt+u" });
+  assert.equal(view.actionEntries.get("open-practice-plans")?.name, "Saved practice plans");
+  assert.deepEqual(view.actionEntries.get("open-practice-plans")?.shortcut, { scope: "app", defaultBinding: "alt+shift+p" });
   assert.match(view.container.textContent ?? "", /Checking Learning Path/);
   await Promise.resolve();
   assert.match(view.container.textContent ?? "", /Could not reach the Ultrathinking backend/);

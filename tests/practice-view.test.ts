@@ -323,3 +323,71 @@ test("session pagination and failures clear old metadata/actions on both sides b
   assert.ok(ui.controls.querySelector('button[aria-label="Open session: Linked lesson 1"]'));
   assertPanes(ui.panel);
 });
+
+test("async plan list and plan loads do not reclaim focus moved outside the view", async () => {
+  const { document } = parseHTML("<main></main>");
+  const container = document.querySelector("main")! as unknown as HTMLElement;
+  let listCalls = 0;
+  let pendingListResolve!: (result: PlanResult) => void;
+  let pendingPlanResolve!: (result: PlanResult) => void;
+  const context = {
+    signal: new AbortController().signal,
+    app: { openView() {}, openSession() {} },
+    call(operation: string, input: PlanRequest): Promise<PlanResult> {
+      assert.equal(operation, PRACTICE_OPERATION);
+      if (input.kind === "list") {
+        listCalls++;
+        if (listCalls === 1) return Promise.resolve({ status: "list", total: 1, entries: [{ status: "plan", summary: plan }] });
+        return new Promise<PlanResult>((resolve) => { pendingListResolve = resolve; });
+      }
+      if (input.kind === "get") return new Promise<PlanResult>((resolve) => { pendingPlanResolve = resolve; });
+      assert.fail("Unexpected request");
+    },
+  } as unknown as PluginFrontendContext;
+  const unmount = mountPracticePlans(context)(container, new AbortController().signal) as () => void;
+  try {
+    await tick();
+    let activeElement: HTMLElement | null = null;
+    Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+    const focusCalls: string[] = [];
+    const originalCreate = document.createElement.bind(document);
+    document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+      const node = originalCreate(tag, options);
+      if (typeof node.focus === "function") {
+        const focus = node.focus.bind(node);
+        node.focus = (...args: unknown[]) => {
+          focusCalls.push(tag);
+          (focus as (...values: unknown[]) => void)(...args);
+        };
+      }
+      return node;
+    }) as typeof document.createElement;
+
+    const external = document.createElement("button") as unknown as HTMLElement;
+    external.textContent = "External control";
+    container.append(external as unknown as Node);
+    activeElement = external;
+    const row = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(plan.objective));
+    assert.ok(row);
+    // Start a pending plan load while the row owns focus, then move focus outside.
+    activeElement = row as unknown as HTMLElement;
+    row.click();
+    activeElement = external;
+    pendingPlanResolve({ status: "plan", plan });
+    await tick(); await tick();
+    assert.equal(activeElement, external, "late plan load does not steal outside focus");
+    assert.deepEqual(focusCalls, [], "no form control is focused after external focus moved");
+
+    const reload = [...container.querySelectorAll("button")].find((button) => button.textContent === "Reload plans");
+    assert.ok(reload);
+    activeElement = reload as unknown as HTMLElement;
+    reload.click();
+    activeElement = external;
+    pendingListResolve({ status: "list", total: 1, entries: [{ status: "plan", summary: plan }] });
+    await tick(); await tick();
+    assert.equal(activeElement, external, "late list load does not steal outside focus");
+    assert.deepEqual(focusCalls, [], "no list control is focused after external focus moved");
+  } finally {
+    unmount();
+  }
+});

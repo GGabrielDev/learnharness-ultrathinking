@@ -1,11 +1,13 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ATTEMPT_LIMITS, ATTEMPT_OPERATION, PRACTICE_FORMATS, attemptStatusText } from "./attempt.ts";
 import type { AttemptRequest, AttemptResult, PracticeAttempt, PracticeFormat } from "./attempt.ts";
+import { afterDictation, bindDictatedField, type FieldDictation } from "./field-dictation.ts";
+import { captureFocus, focusClaimable, restoreFocusOrFallback } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
 export function attemptPanel(ctx: PluginFrontendContext, document: Document,
-  options: { plan: () => PracticePlan; live: () => boolean }): HTMLElement {
+  options: { plan: () => PracticePlan; live: () => boolean; dictation?: FieldDictation }): HTMLElement {
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -35,12 +37,11 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
     return field;
   }
 
-  function renderAttemptDetails(attempt: PracticeAttempt): void {
+  function renderAttemptDetails(attempt: PracticeAttempt): HTMLHeadingElement {
     details.replaceChildren();
     const heading = element("h4", PRACTICE_FORMATS[attempt.format]);
     heading.tabIndex = -1;
     details.append(heading);
-    heading.focus();
     if (attempt.format !== "transfer" || attempt.state === "submitted") {
       const { reference, chapter, section, pages } = attempt.sourceAnchor;
       details.append(element("p", `Source anchor: ${[reference, chapter && `Chapter ${chapter}`, section && `Section ${section}`, pages && `Pages ${pages}`].filter(Boolean).join(" · ")}`));
@@ -54,35 +55,59 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
       });
       details.append(completed, element("h4", "Learner-reported evidence"), element("p", attempt.evidence),
         element("h4", "Template feedback (self-check, not a grade)"), element("p", attempt.feedback));
-      return;
+      return heading;
     }
     details.append(element("p", "Answer every prompt in the interactive pane to reveal self-check guidance. Answers are not saved until you submit."));
+    return heading;
   }
 
-  function renderAttemptForm(attempt: PracticeAttempt): void {
+  function renderAttemptForm(attempt: PracticeAttempt): HTMLTextAreaElement | null {
     const form = element("form");
     const fields = element("fieldset");
     const answers = attempt.prompts.map((prompt, index) => {
       const field = textarea(ATTEMPT_LIMITS.answer);
       fields.append(label(`${index + 1}. ${prompt}`, field));
+      bindDictatedField(options.dictation, field, {
+        live: options.live,
+        disabled: () => field.disabled,
+        limit: ATTEMPT_LIMITS.answer,
+        read: () => field.value,
+        write: (next) => { field.value = next; },
+      });
       return field;
     });
     const evidence = textarea(ATTEMPT_LIMITS.evidence);
     fields.append(label("Completion evidence — what did you produce or check?", evidence));
+    bindDictatedField(options.dictation, evidence, {
+      live: options.live,
+      disabled: () => evidence.disabled,
+      limit: ATTEMPT_LIMITS.evidence,
+      read: () => evidence.value,
+      write: (next) => { evidence.value = next; },
+    });
     const submit = element("button", "Submit attempt and show self-check");
     submit.type = "submit";
     fields.append(submit);
     form.append(fields);
+    let submitting = false;
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!options.live() || busy || !formHost.contains(form)) return;
-      if (answers.some((answer) => !answer.value.trim()) || !evidence.value.trim()) {
-        status.textContent = attemptStatusText.invalid;
-        return;
-      }
-      void request({ kind: "submit", planId: attempt.planId, id: attempt.id, answers: answers.map(({ value }) => value), evidence: evidence.value }, "Saving attempt…");
+      if (!options.live() || busy || submitting || !formHost.contains(form)) return;
+      const finishAndSubmit = () => {
+        if (!options.live() || busy || !formHost.contains(form)) { submitting = false; return; }
+        if (answers.some((answer) => !answer.value.trim()) || !evidence.value.trim()) {
+          status.textContent = attemptStatusText.invalid;
+          submitting = false;
+          return;
+        }
+        submitting = true;
+        void request({ kind: "submit", planId: attempt.planId, id: attempt.id, answers: answers.map(({ value }) => value), evidence: evidence.value }, "Saving attempt…").finally(() => { submitting = false; });
+      };
+      submitting = true;
+      afterDictation(options.dictation, finishAndSubmit, () => { submitting = false; });
     });
     formHost.replaceChildren(form);
+    return answers[0] ?? null;
   }
 
   let busy = false;
@@ -123,32 +148,51 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
 
   async function request(input: AttemptRequest, waiting: string): Promise<void> {
     if (!options.live() || busy) return;
+    const focus = captureFocus(panel);
     busy = true;
     menu.disabled = true;
     const fieldsets = [...formHost.querySelectorAll("fieldset")];
     for (const field of fieldsets) field.disabled = true;
     status.textContent = waiting;
+    let focusOwned = false;
+    let focusTarget: HTMLElement | null = null;
+    let focusFallback: HTMLElement | null = null;
     try {
       const result = await ctx.call<AttemptResult>(ATTEMPT_OPERATION, input);
       if (!options.live()) return;
+      focusOwned = focusClaimable(panel, focus);
       if (result.status === "attempt") {
         formHost.replaceChildren();
         historyHost.replaceChildren();
-        renderAttemptDetails(result.attempt);
-        if (result.attempt.state === "pending") renderAttemptForm(result.attempt);
+        const heading = renderAttemptDetails(result.attempt);
+        const firstAnswer = result.attempt.state === "pending" ? renderAttemptForm(result.attempt) : null;
+        focusTarget = firstAnswer;
+        focusFallback = heading;
         status.textContent = input.kind === "submit" ? "Attempt and evidence saved." : "Attempt loaded.";
       } else if (result.status === "list") {
         formHost.replaceChildren();
         renderList(result.entries, input.planId);
+        focusFallback = historyHost.querySelector<HTMLElement>("button") ?? menu.querySelector<HTMLElement>("button");
         status.textContent = result.entries.length ? "Saved attempts loaded." : "No saved attempts yet.";
-      } else status.textContent = attemptStatusText[result.status];
+      } else {
+        focusFallback = menu.querySelector<HTMLElement>("button");
+        status.textContent = attemptStatusText[result.status];
+      }
     } catch {
-      if (options.live()) status.textContent = attemptStatusText.unavailable;
+      if (options.live()) {
+        focusOwned = focusClaimable(panel, focus);
+        focusFallback = menu.querySelector<HTMLElement>("button");
+        status.textContent = attemptStatusText.unavailable;
+      }
     } finally {
       busy = false;
       if (options.live()) {
         menu.disabled = false;
         for (const field of fieldsets) field.disabled = false;
+        if (focusOwned) {
+          if (focusTarget) focusTarget.focus({ preventScroll: true });
+          else restoreFocusOrFallback(panel, focus, focusFallback);
+        }
       }
     }
   }
