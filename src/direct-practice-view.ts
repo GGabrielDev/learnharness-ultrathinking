@@ -1,5 +1,7 @@
 import type { PluginFrontendContext, PluginWidgetHandle, PluginDisclosureProps } from "learnharness-plugin-api";
+import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
+import { captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   DIRECT_OPERATION, DIRECT_TASKS, DIRECT_LIMITS, EXTERNAL_SOURCES, directStatusText, newTask, readDirectRequest,
@@ -78,7 +80,7 @@ function hasEvidenceDraft(draft: Draft): boolean {
 /** A compact entry point shared by saved plans and the session companion. */
 export function mountDirectPractice(
   ctx: PluginFrontendContext, container: HTMLElement,
-  options: { planId: string; signal: AbortSignal; drafts: DirectDrafts; session?: DirectSession },
+  options: { planId: string; signal: AbortSignal; drafts: DirectDrafts; session?: DirectSession; dictation?: FieldDictation },
 ): () => void {
   const { planId, signal, drafts } = options;
   const draftKey = options.session ? `${planId}:${options.session.chatId}:${options.session.sessionKind}` : planId;
@@ -182,11 +184,11 @@ export function mountDirectPractice(
       status.textContent = "Twelve plans have local drafts. Discard a draft in one of those plans before editing another.";
       return null;
     }
-    function textField(fieldScope: HostUiScope, parent: HTMLElement, options: {
+    function textField(fieldScope: HostUiScope, parent: HTMLElement, fieldOptions: {
       label: string; value: string; limit: number;
       accept: (target: Draft, next: string) => void; multiline?: boolean;
     }): void {
-      const { label, value, limit, accept, multiline = true } = options;
+      const { label, value, limit, accept, multiline = true } = fieldOptions;
       parent.append(el("p", `${label} (${limit} characters max)`));
       const host = el("div"); parent.append(host);
       // Keep drafts bounded even when the host field allows arbitrary input.
@@ -204,10 +206,17 @@ export function mountDirectPractice(
       const handle = multiline
         ? fieldScope.textarea(host, { label, value, rows: 3, onChange: change })
         : fieldScope.input(host, { label, value, onChange: change });
+      if (multiline) {
+        options.dictation?.bind(host, (transcript) => {
+          if (!active() || !draft || draft.saving || !live()) return;
+          change(appendDictatedText(current, transcript, limit));
+        });
+      }
     }
     function buildForm(): void {
+      const focus = captureFocus(formHost);
       formScope.dispose(); formScope = createHostUi(ctx.ui, childSignal); formHost.replaceChildren();
-      if (!draft || !plan || !saved) return;
+      if (!draft || !plan || !saved) { restoreFocus(root, focus); return; }
       const value = draft;
       const taskHost = el("div"); formHost.append(el("h4", "External-practice checklist"), taskHost);
       let select = formScope.select(taskHost, {
@@ -294,6 +303,7 @@ export function mountDirectPractice(
         submitButton.update({ disabled: !request("submit") });
       };
       refresh();
+      restoreFocus(root, focus);
     }
     function buildHistory(): void {
       historyScope.dispose(); historyScope = createHostUi(ctx.ui, childSignal); history.replaceChildren();

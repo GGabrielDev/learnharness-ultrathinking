@@ -2,6 +2,8 @@ import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api"
 import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
+import { createFieldDictation } from "./field-dictation.ts";
+import { attachKeyboardTraversal, focusFirstKeyboard } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
@@ -53,6 +55,18 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     const details = pane.details;
     controls.setAttribute("aria-label", "Browse controls");
     details.setAttribute("aria-label", "Read-only lesson details");
+    const dictation = createFieldDictation(ctx, { root: body, signal });
+    let cancelCreateForm: (() => void) | undefined;
+    const detachKeyboard = attachKeyboardTraversal(body, {
+      onEscape(event) {
+        const target = event.target;
+        if (cancelCreateForm && target && typeof target === "object" && createPlanHost.contains(target as Node)) {
+          cancelCreateForm();
+          return true;
+        }
+        return false;
+      },
+    });
 
     const toolbar = element("div");
     toolbar.append(
@@ -60,6 +74,12 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       button("Check connection", () => ctx.app.openView(DIAGNOSTICS_VIEW)),
       button("Saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)),
     );
+    if (dictation.available) {
+      const dictateHost = element("span");
+      dictateHost.className = "ultrathinking-dictation";
+      toolbar.append(dictateHost);
+      dictation.mount(dictateHost);
+    }
     const status = element("p");
     status.setAttribute("role", "status");
     const paths = element("div");
@@ -96,8 +116,11 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
+    let focusLost = false;
+
     function picker(options: BrowserListOptions, page: Preview<BrowserChoice>): void {
       const { host, name, offset, load, select } = options;
+      const restore = focusLost || host.contains(document.activeElement);
       const caption = element("label", `${name} `);
       const field = element("select");
       const placeholder = element("option", `Choose a ${name.toLowerCase()}`);
@@ -115,6 +138,11 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       });
       caption.append(field);
       host.replaceChildren(caption);
+      if (restore) {
+        focusLost = false;
+        if (!field.disabled) field.focus();
+        else focusFirstKeyboard(body);
+      }
       if (offset > 0 || page.total > PAGE_SIZE) {
         const paging = element("div");
         const previous = button(`Previous ${name.toLowerCase()} page`, () => load(Math.max(0, offset - PAGE_SIZE)));
@@ -131,7 +159,11 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
 
     function loadList(input: BrowserRequest, options: BrowserListOptions): Promise<void> {
       return request(input, (result) => {
-        if (result.status !== "list") { explain(result); return; }
+        if (result.status !== "list") {
+          explain(result);
+          if (focusLost) { focusLost = false; focusFirstKeyboard(body); }
+          return;
+        }
         picker(options, result.page);
         if (result.page.total === 0) status.textContent = options.empty;
         else if (result.page.items.length === 0) status.textContent = "This page no longer has items. Go back a page or reload paths.";
@@ -140,12 +172,14 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     }
 
     function clear(...areas: HTMLElement[]): void {
+      if (areas.some((area) => area.contains(document.activeElement))) focusLost = true;
       ++revision;
       status.textContent = "";
       for (const area of areas) area.replaceChildren();
     }
     function clearUnit(): void {
       clear(linkedHost, createPlanHost, selectedUnit);
+      cancelCreateForm = undefined;
       detailHint.hidden = false;
     }
     function loadPaths(offset: number): Promise<void> {
@@ -250,24 +284,29 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       const create = button("Create practice plan", () => {
         if (!createPlanHost.contains(create) || create.disabled) return;
         create.disabled = true;
+        const close = () => {
+          cancelCreateForm = undefined;
+          createPlanHost.replaceChildren(create);
+          create.disabled = false;
+          create.focus();
+        };
+        cancelCreateForm = close;
         const panel = element("div");
         const form = planEditor(document, {
           initial: { objective: "", method: "retrieval", attemptStatus: "not_started", evidence: "", feedbackSource: "none", reflection: "" },
           submitLabel: "Save practice plan",
+          dictation,
           live: () => live() && createPlanHost.contains(form),
           save: (fields) => ctx.call<PlanResult>(PRACTICE_OPERATION, { kind: "create", unit, fields }),
           saved() {
+            cancelCreateForm = undefined;
             const feedback = element("p", "Practice plan saved.");
             feedback.setAttribute("role", "status");
             createPlanHost.replaceChildren(feedback, button("View saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)));
             create.disabled = false;
             createPlanHost.querySelector("button")?.focus();
           },
-          cancel() {
-            createPlanHost.replaceChildren(create);
-            create.disabled = false;
-            create.focus();
-          },
+          cancel: close,
         });
         panel.replaceChildren(form);
         createPlanHost.replaceChildren(create, panel);
@@ -279,6 +318,9 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     void loadPaths(0);
     return () => {
       disposed = true;
+      cancelCreateForm = undefined;
+      detachKeyboard();
+      dictation.dispose();
       body.remove();
     };
   };

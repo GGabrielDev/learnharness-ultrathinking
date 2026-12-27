@@ -4,7 +4,9 @@ import type {
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createCaptureDrafts, type CaptureDraft, type CaptureDrafts } from "./capture-drafts.ts";
+import { appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi } from "./host-ui.ts";
+import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
 import { createDirectDrafts, mountDirectPractice, type DirectDrafts } from "./direct-practice-view.ts";
 import { EXCERPT_INTENTS, EXCERPT_INTENT_LABELS, EXCERPT_LIMITS, EXCERPT_OPERATION, excerptStatusText, isExcerptToken } from "./excerpts.ts";
 import type { ExcerptRecord, ExcerptRequest, ExcerptResult } from "./excerpts.ts";
@@ -61,7 +63,7 @@ export function registerCompanionFrontend(ctx: PluginFrontendContext, handoff: P
   const unregisterAction = ctx.registerAction({
     id: COMPANION_ACTION_ID,
     name: "Open Ultrathinking companion",
-    shortcut: { scope: { sessions: [...SESSION_KINDS] } },
+    shortcut: { scope: { sessions: [...SESSION_KINDS] }, defaultBinding: "alt+shift+u" },
     run(context) {
       if (context.surface !== "session") return;
       if (context.kind !== "teaching" && context.kind !== "practice") return;
@@ -138,6 +140,8 @@ function mountCompanionPanel(
   let offEvents: (() => void) | undefined;
   let offDrafts: (() => void) | undefined;
   let cleanupSections: (() => void) | undefined;
+  let dictation: FieldDictation | undefined;
+  const detachKeyboard = attachKeyboardTraversal(root);
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
@@ -146,6 +150,9 @@ function mountCompanionPanel(
     offEvents?.();
     offDrafts?.();
     cleanupSections?.();
+    detachKeyboard();
+    dictation?.dispose();
+    dictation = undefined;
     rootScope.dispose();
     root.remove();
   };
@@ -189,6 +196,13 @@ function mountCompanionPanel(
   const excerptsHost = el("section");
   excerptsHost.setAttribute("aria-label", "Saved tutor excerpts");
   root.append(status, planHost, directHost, captureHost, excerptsHost);
+  dictation = createFieldDictation(ctx, { root, signal });
+  if (dictation.available) {
+    const dictateHost = el("div");
+    dictateHost.className = "ultrathinking-panel-dictation ultrathinking-dictation";
+    root.insertBefore(dictateHost, status);
+    dictation.mount(dictateHost);
+  }
 
   let resolution: SessionPlansResult | null = null;
   let excerptsResult: ExcerptResult | null = null;
@@ -231,7 +245,7 @@ function mountCompanionPanel(
     disposeDirect?.();
     directPlanId = selectedPlanId;
     disposeDirect = directPlanId ? mountDirectPractice(ctx, directHost, {
-      planId: directPlanId, drafts: directDrafts, signal, session: { chatId: sessionId, sessionKind },
+      planId: directPlanId, drafts: directDrafts, signal, session: { chatId: sessionId, sessionKind }, dictation,
     }) : undefined;
   }
 
@@ -367,6 +381,10 @@ function mountCompanionPanel(
 
   async function saveDraft(draft: CaptureDraft): Promise<void> {
     if (!live() || saving.has(draft.key)) return;
+    if (dictation?.available) {
+      try { await dictation.finish(); } catch { return; }
+      if (!live()) return;
+    }
     const issue = draftIssue(draft);
     if (issue) { status.textContent = issue; return; }
     if (draft.planChoice === undefined || !draft.intent) return;
@@ -516,6 +534,13 @@ function mountCompanionPanel(
         refreshSave();
       },
     });
+    dictation?.bind(noteHost, (transcript) => {
+      if (!live()) return;
+      const next = appendDictatedText(draft.note, transcript, EXCERPT_LIMITS.note);
+      drafts.update(sessionId, draft.key, { note: next });
+      noteInput.update({ value: next });
+      refreshSave();
+    });
 
     const ackHost = el("div");
     card.append(ackHost);
@@ -566,6 +591,7 @@ function mountCompanionPanel(
     const key = `${linkKey}|${draftList.map((draft) => draft.key).join(",")}`;
     if (key === lastCaptureKey) return;
     lastCaptureKey = key;
+    const focus = captureFocus(captureHost);
     saveHandles.clear();
     formUpdaters.clear();
     captureScope.dispose();
@@ -574,6 +600,7 @@ function mountCompanionPanel(
     captureHost.append(el("h3", "Selected tutor text"));
     captureHost.append(el("p", "Select tutor text in the transcript and choose Save tutor excerpt to capture it. Captures are explicit; no transcript is stored automatically."));
     for (const draft of draftList) captureHost.append(buildCaptureForm(draft));
+    restoreFocus(captureHost, focus);
   }
 
   function renderExcerpts(): void {
@@ -702,16 +729,20 @@ function mountCompanionPanel(
       reconcileSelection();
       syncDirectPractice();
       if (recovered) status.textContent = "";
+      const focus = captureFocus(root);
       renderPlan();
       renderCapture();
       renderExcerpts();
+      restoreFocus(root, focus);
     } catch {
       if (!live() || current !== generation) return;
       loadFailed = true;
       status.textContent = "Could not reach the Ultrathinking backend. Try again.";
+      const focus = captureFocus(root);
       renderPlan();
       renderCapture();
       renderExcerpts();
+      restoreFocus(root, focus);
     }
   }
 

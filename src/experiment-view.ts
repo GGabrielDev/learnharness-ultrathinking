@@ -2,7 +2,9 @@ import type {
   PluginButtonProps, PluginConfidencePickerProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
   PluginFrontendContext, PluginInputProps, PluginSelectProps, PluginTextareaProps, PluginWidgetHandle,
 } from "learnharness-plugin-api";
+import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
+import { captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_LIMITS, EXPERIMENT_METHOD_LABELS, EXPERIMENT_OPERATION,
@@ -166,7 +168,7 @@ function planFailure(result: PlanResult): ExperimentFailure {
 
 /** Accessible M7 section mounted in Saved practice plans. It loads only on explicit request. */
 export function mountExperiments(
-  ctx: PluginFrontendContext, container: HTMLElement, options: { planId: string; signal: AbortSignal },
+  ctx: PluginFrontendContext, container: HTMLElement, options: { planId: string; signal: AbortSignal; dictation?: FieldDictation },
 ): () => void {
   const { planId, signal } = options;
   const document = container.ownerDocument;
@@ -682,6 +684,10 @@ export function mountExperiments(
 
   async function completeAttempt(attemptId: string, draft: CompletionDraft): Promise<void> {
     if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
+    if (options.dictation?.available) {
+      try { await options.dictation.finish(); } catch { return; }
+      if (!live() || mutationsBlocked() || !plan || !selectedExperiment) return;
+    }
     const issue = completionIssue(draft);
     if (issue) { status.textContent = issue; return; }
     const fields = completionFields(draft);
@@ -754,6 +760,7 @@ export function mountExperiments(
 
   function renderDetail(): void {
     if (!live()) return;
+    const focus = captureFocus(root);
     detailScope.dispose();
     detailScope = createHostUi(ctx.ui, signal);
     detailBody.replaceChildren();
@@ -765,12 +772,13 @@ export function mountExperiments(
     detailBody.append(el("h5", "Selected experiment"));
     if (!selectedExperimentId) {
       detailBody.append(el("p", listState ? "Create an experiment or select a saved one above." : "Open experiments to see attempts."));
+      restoreFocus(root, focus);
       return;
     }
-    if (detailLoading) { detailBody.append(el("p", "Loading experiment…")); return; }
-    if (detailFailure) { detailBody.append(el("p", experimentStatusText[detailFailure])); return; }
+    if (detailLoading) { detailBody.append(el("p", "Loading experiment…")); restoreFocus(root, focus); return; }
+    if (detailFailure) { detailBody.append(el("p", experimentStatusText[detailFailure])); restoreFocus(root, focus); return; }
     const experiment = selectedExperiment;
-    if (!experiment) return;
+    if (!experiment) { restoreFocus(root, focus); return; }
     if (startExperimentId !== experiment.id || !startState) resetStartState();
     const summary = summarizeExperiment(experiment);
     detailBody.append(
@@ -796,6 +804,7 @@ export function mountExperiments(
     historyDetails.append(el("h5", `Attempt history (${completed.length} completed)`));
     if (!completed.length) historyDetails.append(el("p", "No completed attempts yet."));
     for (const attempt of completed) buildAttemptDetail(historyControls, historyDetails, attempt);
+    restoreFocus(root, focus);
   }
 
   function buildStartForm(experiment: Experiment): void {
@@ -881,22 +890,27 @@ export function mountExperiments(
     refreshStart();
   }
 
-  function completionTextArea(options: CompletionFieldOptions): TextareaHandle {
-    const { scope, parent, label, getValue, max, setValue, rows = 3 } = options;
+  function completionTextArea(fieldOptions: CompletionFieldOptions): TextareaHandle {
+    const { scope, parent, label, getValue, max, setValue, rows = 3 } = fieldOptions;
     const host = el("div");
     parent.append(host);
     let handle!: TextareaHandle;
+    const apply = (next: string) => {
+      if (!live()) return;
+      if (mutationsBlocked()) { handle.update({ value: getValue(), disabled: true }); return; }
+      const clipped = clipText(next, max);
+      if (clipped !== next) status.textContent = `${label} is limited to ${max} characters.`;
+      setValue(clipped);
+      handle.update({ value: clipped });
+      refreshComplete();
+    };
     handle = scope.textarea(host, {
       label, value: getValue(), rows, disabled: mutationsBlocked(),
-      onChange(next) {
-        if (!live()) return;
-        if (mutationsBlocked()) { handle.update({ value: getValue(), disabled: true }); return; }
-        const clipped = clipText(next, max);
-        if (clipped !== next) status.textContent = `${label} is limited to ${max} characters.`;
-        setValue(clipped);
-        handle.update({ value: clipped });
-        refreshComplete();
-      },
+      onChange: apply,
+    });
+    options.dictation?.bind(host, (transcript) => {
+      if (!live()) return;
+      apply(appendDictatedText(getValue(), transcript, max));
     });
     fieldHandles.push(handle);
     return handle;

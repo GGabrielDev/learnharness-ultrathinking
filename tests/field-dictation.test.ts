@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { parseHTML } from "linkedom";
+import type { PluginFrontendContext } from "learnharness-plugin-api";
+import { appendDictatedText, createFieldDictation } from "../src/field-dictation.ts";
+import { createHostUiDouble } from "./host-double.ts";
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("dictated transcripts join existing drafts and respect field limits", () => {
+  assert.equal(appendDictatedText("", "hello"), "hello");
+  assert.equal(appendDictatedText("first thought", "second thought"), "first thought second thought");
+  assert.equal(appendDictatedText("first thought   ", "second thought", 100), "first thought second thought");
+  assert.equal(appendDictatedText("abc", "defgh", 6), "abc de", "truncation keeps the configured limit");
+  assert.equal(appendDictatedText("abc", "\u{1F600}", 4), "abc", "truncation never splits a surrogate pair");
+  assert.equal(appendDictatedText("abc", "", 3), "abc");
+});
+
+test("one mounted dictation control routes to the last focused field and falls back to the first", async () => {
+  const { document, Event } = parseHTML("<main><section id='form'><div id='answer-host'><textarea id='answer'></textarea></div><div id='note-host'><textarea id='note'></textarea></div></section></main>");
+  const root = document.querySelector("main")! as unknown as HTMLElement;
+  const host = createHostUiDouble(document as unknown as Document);
+  const ctx = { ui: host.ui } as unknown as PluginFrontendContext;
+  const view = new AbortController();
+  const dictation = createFieldDictation(ctx, { root, signal: view.signal });
+  assert.equal(dictation.available, true);
+  const hostElement = document.createElement("span") as unknown as HTMLElement;
+  root.append(hostElement);
+  dictation.mount(hostElement);
+  dictation.mount(hostElement);
+  const records = host.calls.filter((record) => record.method === "mountDictation");
+  assert.equal(records.length, 1, "mounting is idempotent and creates one microphone owner");
+  assert.equal(records[0]!.signal, view.signal, "the host receives the exact view mount signal");
+  const control = records[0]!.element as HTMLElement & { emitDictation?: (text: string) => void };
+  assert.ok(control?.emitDictation);
+  const answer = document.querySelector("#answer") as unknown as HTMLTextAreaElement;
+  const note = document.querySelector("#note") as unknown as HTMLTextAreaElement;
+  const received: string[] = [];
+  dictation.bind(answer, (text) => received.push(`answer:${text}`));
+  dictation.bind(document.querySelector("#note-host") as unknown as HTMLElement, (text) => received.push(`note:${text}`));
+  control.emitDictation?.("first");
+  await tick();
+  assert.deepEqual(received, ["answer:first"], "the first bound field is the default target");
+  note.dispatchEvent(new Event("focusin", { bubbles: true }) as unknown as Event);
+  control.emitDictation?.("second");
+  await dictation.finish();
+  assert.deepEqual(received, ["answer:first", "note:second"]);
+  answer.remove();
+  control.emitDictation?.("third");
+  await tick();
+  assert.deepEqual(received, ["answer:first", "note:second", "note:third"], "removed fields are pruned");
+  dictation.dispose();
+  assert.equal(records[0]!.disposed, true);
+  control.emitDictation?.("ignored");
+  await tick();
+  assert.equal(received.length, 3);
+  assert.equal(view.signal.aborted, false, "dispose does not abort the caller's mount signal");
+});
+
+test("dispose cancels the mounted control, signal abort disposes it, and missing host support degrades quietly", () => {
+  const { document } = parseHTML("<main></main>");
+  const root = document.querySelector("main")! as unknown as HTMLElement;
+  const host = createHostUiDouble(document as unknown as Document);
+  const ctx = { ui: host.ui } as unknown as PluginFrontendContext;
+  const view = new AbortController();
+  const dictation = createFieldDictation(ctx, { root, signal: view.signal });
+  const hostElement = document.createElement("span") as unknown as HTMLElement;
+  root.append(hostElement);
+  dictation.mount(hostElement);
+  const record = host.calls.find((entry) => entry.method === "mountDictation")!;
+  const before = dictation.finish();
+  dictation.dispose();
+  assert.equal(record.disposed, true);
+  const abort = new AbortController();
+  const aborted = createFieldDictation(ctx, { root, signal: abort.signal });
+  aborted.mount(hostElement);
+  const abortedRecord = host.calls.filter((entry) => entry.method === "mountDictation").at(-1)!;
+  abort.abort();
+  assert.equal(abortedRecord.signal.aborted, true);
+  assert.equal(abortedRecord.disposed, true, "aborting the view signal disposes the mounted control");
+  return before.then(() => {
+    assert.equal(record.signal.aborted, false, "manual dispose leaves the host signal intact");
+    const unsupported = createFieldDictation({ ui: {} } as unknown as PluginFrontendContext, { root, signal: new AbortController().signal });
+    assert.equal(unsupported.available, false);
+    const fallbackHost = document.createElement("span") as unknown as HTMLElement;
+    assert.doesNotThrow(() => unsupported.mount(fallbackHost));
+    assert.equal(fallbackHost.childNodes.length, 0);
+    unsupported.dispose();
+  });
+});

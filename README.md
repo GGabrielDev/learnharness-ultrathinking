@@ -445,6 +445,50 @@ textarea and Markdown controls in this workflow are scoped to the per-mount
 signal and disposed on re-render or unmount. Late asynchronous responses after
 filter changes or unmount cannot overwrite visible state.
 
+## Keyboard navigation, shortcuts, and dictation
+
+LearnHarness disables browser Tab traversal, so Ultrathinking views provide
+plugin-owned keyboard traversal. In the Browse Learning Paths view, Saved
+practice plans view (including attempts, artifacts, sessions, direct practice
+and experiments), Diagnostics, and the in-session companion:
+
+- **Arrow keys** move focus to the previous/next visible enabled control. Left/Up
+  and Right/Down are equivalent for directional-pad friendliness, with wrap at
+  the ends. **Home/End** jump to the first/last control.
+- Text inputs, textareas, selects, contenteditable fields, range/radio/slider/
+  menu/combobox widgets and IME composition keep their native arrow keys.
+  Checkboxes participate in traversal; Space toggles them natively.
+- Enter and Space activate focused native controls; custom `role="button"`
+  controls receive the same activation from this view.
+- **Escape** is left to LearnHarness's layered escape ownership unless a local
+  inline panel has an explicit cancel action (currently the Create practice
+  plan panel returns to its opener).
+- Every interactive control has a visible `:focus-visible` ring. In-view
+  updates restore the previously focused control or its stable replacement and
+  never steal focus when the view did not own it.
+
+Declarative app-wide action shortcuts:
+
+- **Alt+U** — open Ultrathinking (Browse Learning Paths)
+- **Alt+Shift+P** — open Saved practice plans
+- **Alt+Shift+U** — open the in-session Ultrathinking companion (eligible in
+  teaching and practice sessions)
+
+Native dictation uses one `ctx.ui.mountDictation` control per view, mounted only
+when the host exposes that public capability. Speech appends to the most recently
+focused multiline field (or the first bound field when none was focused yet), in
+the Browse plan form, Saved practice plan form, attempt answers and completion
+evidence, artifact response fields, direct-practice evidence fields, experiment
+evidence/feedback/reflection textareas, and the companion learner note. Draft
+values are updated through the existing controlled handlers (or raw form values
+where those forms are uncontrolled), respect field character limits, preserve
+existing text, and the attempt, artifact, experiment, plan and companion save
+paths wait for active dictation delivery. Direct-practice evidence keeps its
+existing immediate save semantics. Only one recording owner is active per
+window; the host reports a competing start rather than silently replacing a
+recording. Older hosts without `mountDictation` keep the views and their
+keyboard accessibility fully usable.
+
 ## Roadmap
 
 See [ROADMAP.md](ROADMAP.md). Model-generated drill variants and interleaved

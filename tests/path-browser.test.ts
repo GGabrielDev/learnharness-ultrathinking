@@ -50,7 +50,7 @@ function setup(load: (input: BrowserRequest) => Promise<BrowserResult>, practice
   } as unknown as PluginFrontendContext;
   const unmount = mountPathBrowser(ctx)(container, signal.signal) as () => void;
   return {
-    unmount, signal, calls, navigation, container,
+    unmount, signal, calls, navigation, container, Event,
     submit(form: HTMLFormElement) { form.dispatchEvent(new Event("submit", { cancelable: true }) as unknown as globalThis.Event); },
     text: () => container.textContent ?? "",
     choose(index: number, id: string) {
@@ -237,5 +237,45 @@ test("puts multiple linked-session metadata in details and correlated labeled op
   assert.equal(controls.querySelector('[data-session-id]'), null);
   assert.equal(details.querySelector('[data-session-id]'), null);
   assert.doesNotMatch(details.textContent ?? "", /Teaching A|Practice B|Linked sessions/);
+  view.unmount();
+});
+
+
+function keyEvent(Event: new (type: string, init?: { bubbles?: boolean; cancelable?: boolean }) => Event, key: string) {
+  const event = new Event("keydown", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "key", { value: key, configurable: true });
+  Object.defineProperty(event, "altKey", { value: false, configurable: true });
+  Object.defineProperty(event, "ctrlKey", { value: false, configurable: true });
+  Object.defineProperty(event, "metaKey", { value: false, configurable: true });
+  Object.defineProperty(event, "shiftKey", { value: false, configurable: true });
+  return event;
+}
+
+test("arrow traversal moves through the browse toolbar and local Escape cancels the create-plan panel", async () => {
+  const view = setup(async (input) => normal(input));
+  await tick();
+  const buttons = [...view.container.querySelectorAll("button")];
+  const reload = buttons.find((button) => button.textContent === "Reload paths")!;
+  const check = buttons.find((button) => button.textContent === "Check connection")!;
+  const focused: string[] = [];
+  for (const button of [reload, check]) button.focus = () => { focused.push(button.textContent ?? ""); };
+  const down = keyEvent(view.Event, "ArrowDown");
+  reload.dispatchEvent(down);
+  assert.equal(down.defaultPrevented, true);
+  assert.deepEqual(focused, ["Check connection"]);
+
+  view.choose(0, "path-a"); await tick();
+  view.choose(1, "module-path-a"); await tick();
+  view.choose(2, "node-path-a"); await tick();
+  view.click("Create practice plan");
+  const create = [...view.container.querySelectorAll("button")].find((button) => button.textContent === "Create practice plan")!;
+  create.focus = () => { focused.push("Create practice plan"); };
+  const form = view.container.querySelector("form")!;
+  const textarea = form.querySelector("textarea")!;
+  const escape = keyEvent(view.Event, "Escape");
+  textarea.dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented, true);
+  assert.equal(view.container.querySelector("form"), null);
+  assert.deepEqual(focused.at(-1), "Create practice plan");
   view.unmount();
 });

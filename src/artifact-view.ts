@@ -1,6 +1,7 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, artifactStatusText, CRITIQUE_RUBRIC, MANUAL_SOURCES, PROVENANCE_LABELS, readArtifactRequest } from "./artifacts.ts";
 import type { ArtifactKey, ArtifactRequest, ArtifactResult } from "./artifacts.ts";
+import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
@@ -12,7 +13,7 @@ const savedMessages: Partial<Record<ArtifactRequest["kind"], string>> = {
 };
 
 export function artifactPanel(ctx: PluginFrontendContext, document: Document,
-  options: { plan: () => PracticePlan; live: () => boolean }): HTMLElement {
+  options: { plan: () => PracticePlan; live: () => boolean; dictation?: FieldDictation }): HTMLElement {
   function el<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -35,6 +36,11 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     input.required = true;
     input.rows = rows;
     label(fields, `${title} (${limit.toLocaleString()} characters max)`, input);
+    options.dictation?.bind(input, (transcript) => {
+      if (!options.live() || input.disabled) return;
+      const next = appendDictatedText(input.value, transcript, limit);
+      if (next !== input.value) input.value = next;
+    });
     return input;
   }
   function form(parent: HTMLElement, legend: string, submitLabel: string,
@@ -47,9 +53,19 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     submitButton.type = "submit";
     fields.append(submitButton);
     node.append(fields);
+    let submitting = false;
     node.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (options.live() && !busy && panel.contains(node)) submit();
+      if (!options.live() || busy || submitting || !panel.contains(node)) return;
+      const run = () => {
+        if (!options.live() || busy || !panel.contains(node)) { submitting = false; return; }
+        submitting = true;
+        try { submit(); } finally { submitting = false; }
+      };
+      if (options.dictation?.available) {
+        submitting = true;
+        void options.dictation.finish().then(run, () => { submitting = false; });
+      } else run();
     });
     parent.append(node);
   }

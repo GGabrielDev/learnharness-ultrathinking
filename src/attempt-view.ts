@@ -1,11 +1,12 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ATTEMPT_LIMITS, ATTEMPT_OPERATION, PRACTICE_FORMATS, attemptStatusText } from "./attempt.ts";
 import type { AttemptRequest, AttemptResult, PracticeAttempt, PracticeFormat } from "./attempt.ts";
+import { appendDictatedText, type FieldDictation } from "./field-dictation.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
 export function attemptPanel(ctx: PluginFrontendContext, document: Document,
-  options: { plan: () => PracticePlan; live: () => boolean }): HTMLElement {
+  options: { plan: () => PracticePlan; live: () => boolean; dictation?: FieldDictation }): HTMLElement {
   function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -65,24 +66,47 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
     const answers = attempt.prompts.map((prompt, index) => {
       const field = textarea(ATTEMPT_LIMITS.answer);
       fields.append(label(`${index + 1}. ${prompt}`, field));
+      options.dictation?.bind(field, (transcript) => {
+        if (!options.live() || field.disabled) return;
+        const next = appendDictatedText(field.value, transcript, ATTEMPT_LIMITS.answer);
+        if (next !== field.value) field.value = next;
+      });
       return field;
     });
     const evidence = textarea(ATTEMPT_LIMITS.evidence);
     fields.append(label("Completion evidence — what did you produce or check?", evidence));
+    options.dictation?.bind(evidence, (transcript) => {
+      if (!options.live() || evidence.disabled) return;
+      const next = appendDictatedText(evidence.value, transcript, ATTEMPT_LIMITS.evidence);
+      if (next !== evidence.value) evidence.value = next;
+    });
     const submit = element("button", "Submit attempt and show self-check");
     submit.type = "submit";
     fields.append(submit);
     form.append(fields);
+    let submitting = false;
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!options.live() || busy || !formHost.contains(form)) return;
-      if (answers.some((answer) => !answer.value.trim()) || !evidence.value.trim()) {
-        status.textContent = attemptStatusText.invalid;
-        return;
+      if (!options.live() || busy || submitting || !formHost.contains(form)) return;
+      const finishAndSubmit = () => {
+        if (!options.live() || busy || !formHost.contains(form)) return;
+        if (answers.some((answer) => !answer.value.trim()) || !evidence.value.trim()) {
+          status.textContent = attemptStatusText.invalid;
+          submitting = false;
+          return;
+        }
+        submitting = true;
+        void request({ kind: "submit", planId: attempt.planId, id: attempt.id, answers: answers.map(({ value }) => value), evidence: evidence.value }, "Saving attempt…").finally(() => { submitting = false; });
+      };
+      if (options.dictation?.available) {
+        submitting = true;
+        void options.dictation.finish().then(finishAndSubmit, () => { submitting = false; });
+      } else {
+        finishAndSubmit();
       }
-      void request({ kind: "submit", planId: attempt.planId, id: attempt.id, answers: answers.map(({ value }) => value), evidence: evidence.value }, "Saving attempt…");
     });
     formHost.replaceChildren(form);
+    answers[0]?.focus();
   }
 
   let busy = false;

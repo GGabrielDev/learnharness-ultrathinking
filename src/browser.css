@@ -132,3 +132,22 @@
   .ultrathinking-browser *,
   .ultrathinking-experiments * { scroll-behavior: auto; transition: none; animation: none; }
 }
+
+/* Keyboard traversal focus indicator shared by every Ultrathinking view. */
+.ultrathinking-browser :is(button, input, select, textarea, a[href], [tabindex]):focus-visible,
+.ultrathinking-diagnostics :is(button, input, select, textarea, a[href], [tabindex]):focus-visible {
+  outline: 2px solid var(--ring, Highlight);
+  outline-offset: 2px;
+}
+
+.ultrathinking-dictation {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 6rem;
+  max-inline-size: 100%;
+  vertical-align: middle;
+}
+
+.ultrathinking-panel-dictation {
+  margin-block: 0.5rem;
+}

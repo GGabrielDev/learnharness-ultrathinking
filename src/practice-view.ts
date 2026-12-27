@@ -4,6 +4,8 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
 import { mountExperiments } from "./experiment-view.ts";
+import { appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
+import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
@@ -38,6 +40,7 @@ export function planEditor(
     save: (fields: PlanFields) => Promise<PlanResult>;
     saved: (plan: PracticePlan) => void;
     cancel?: () => void;
+    dictation?: FieldDictation;
   },
 ): HTMLFormElement {
   const form = element(document, "form");
@@ -59,7 +62,13 @@ export function planEditor(
     control.maxLength = limit;
     control.value = initial;
     control.required = required;
-    return label(name, control);
+    label(name, control);
+    options.dictation?.bind(control, (transcript) => {
+      if (!options.live() || control.disabled) return;
+      const next = appendDictatedText(control.value, transcript, limit);
+      if (next !== control.value) control.value = next;
+    });
+    return control;
   }
   function select<T extends keyof typeof labels>(name: string, values: readonly T[], initial: T): HTMLSelectElement {
     const control = element(document, "select");
@@ -84,15 +93,23 @@ export function planEditor(
   const cancel = options.cancel;
   if (cancel) fields.append(button(document, "Cancel", () => { if (options.live() && !saving) cancel(); }));
   form.append(fields, message);
+  let preparing = false;
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    if (!options.live() || saving) return;
-    const draft = readPlanFields({
-      objective: objective.value, method: method.value, attemptStatus: attemptStatus.value,
-      evidence: evidence.value, feedbackSource: feedbackSource.value, reflection: reflection.value,
-    });
-    if (!draft) { message.textContent = planStatusText.invalid; return; }
-    void save(draft);
+    if (!options.live() || saving || preparing) return;
+    const submitNow = () => {
+      if (!options.live() || saving) return;
+      const draft = readPlanFields({
+        objective: objective.value, method: method.value, attemptStatus: attemptStatus.value,
+        evidence: evidence.value, feedbackSource: feedbackSource.value, reflection: reflection.value,
+      });
+      if (!draft) { message.textContent = planStatusText.invalid; return; }
+      void save(draft);
+    };
+    if (options.dictation?.available) {
+      preparing = true;
+      void options.dictation.finish().then(() => { preparing = false; submitNow(); }, () => { preparing = false; });
+    } else submitNow();
   });
 
   async function save(draft: PlanFields): Promise<void> {
@@ -145,6 +162,8 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
     const body = element(document, "section");
     body.className = "ultrathinking-browser";
     body.setAttribute("aria-label", "Saved practice plans");
+    const dictation = createFieldDictation(ctx, { root: body, signal });
+    const detachKeyboard = attachKeyboardTraversal(body);
     const header = element(document, "header");
     header.append(
       element(document, "h2", "Saved practice plans"),
@@ -186,6 +205,12 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       button(document, "Browse Learning Paths", () => { if (live()) ctx.app.openView(BROWSER_VIEW); }),
       button(document, "Reload plans", () => { if (live()) void loadList(0); }),
     );
+    if (dictation.available) {
+      const dictateHost = element(document, "span");
+      dictateHost.className = "ultrathinking-dictation";
+      toolbar.append(dictateHost);
+      dictation.mount(dictateHost);
+    }
 
     function clearPlanPanels(): void {
       disposeDirect?.();
@@ -211,26 +236,31 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
     }
 
     async function loadList(offset: number, selectPlanId: string | null = null): Promise<void> {
+      const focus = captureFocus(body);
       list.replaceChildren();
       clearPlanPanels();
       const result = await request({ kind: "list", offset });
       if (!result || !live()) return;
       if (result.status !== "list") {
         status.textContent = planStatusText[result.status === "plan" ? "unavailable" : result.status];
+        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
         return;
       }
       status.textContent = result.total === 0 ? "No plans yet. Choose a unit under Browse Learning Paths to make one." : "";
       if (result.total === 0) {
+        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
         if (selectPlanId && live()) await loadPlan(selectPlanId);
         return;
       }
       const items = element(document, "ul");
+      let firstRow: HTMLButtonElement | undefined;
       for (const entry of result.entries) {
         const item = element(document, "li");
         if (entry.status === "plan") {
           const row = entry.summary;
           const summary = (plan: typeof row) => `${plan.objective} — ${plan.unitTitle} (${labels[plan.attemptStatus]})`;
           const open = button(document, summary(row), () => { if (live() && list.contains(open)) void loadPlan(row.id, open); });
+          firstRow ??= open;
           item.append(open);
         } else {
           item.textContent = `${entry.id}: ${planStatusText[entry.status]}`;
@@ -247,15 +277,18 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
         pager.append(older, newer, element(document, "span", `Page ${offset / PLAN_PAGE_SIZE + 1} · ${result.total} total`));
         list.append(pager);
       }
+      restoreFocus(body, focus, firstRow ?? toolbar.querySelector<HTMLElement>("button"));
       if (selectPlanId && live() && list.contains(items)) await loadPlan(selectPlanId);
     }
 
     async function loadPlan(id: string, open?: HTMLButtonElement): Promise<void> {
+      const focus = captureFocus(body);
       clearPlanPanels();
       const result = await request({ kind: "get", id });
       if (!result || !live()) return;
       if (result.status !== "plan") {
         status.textContent = planStatusText[result.status === "list" ? "unavailable" : result.status];
+        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
         return;
       }
       status.textContent = "Practice plan loaded.";
@@ -265,6 +298,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       const form = planEditor(document, {
         initial: plan,
         submitLabel: "Save changes",
+        dictation,
         live: () => live() && formHost.contains(form),
         save: (fields) => call({ kind: "update", id, revision: currentPlan.revision, fields }),
         saved(saved) {
@@ -276,7 +310,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       formHost.append(form);
 
       let attemptRoot!: HTMLElement;
-      attemptRoot = attemptPanel(ctx, document, { plan: () => currentPlan, live: () => live() && paneGrid.contains(attemptRoot) });
+      attemptRoot = attemptPanel(ctx, document, { plan: () => currentPlan, dictation, live: () => live() && paneGrid.contains(attemptRoot) });
       paneGrid.append(attemptRoot);
       planRoots.push(attemptRoot);
 
@@ -286,19 +320,22 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       planRoots.push(sessionRoot);
 
       let artifactRoot!: HTMLElement;
-      artifactRoot = artifactPanel(ctx, document, { plan: () => currentPlan, live: () => live() && paneGrid.contains(artifactRoot) });
+      artifactRoot = artifactPanel(ctx, document, { plan: () => currentPlan, dictation, live: () => live() && paneGrid.contains(artifactRoot) });
       paneGrid.append(artifactRoot);
       planRoots.push(artifactRoot);
 
       if (ctx.ui) {
-        disposeDirect = mountDirectPractice(ctx, paneGrid, { planId: id, signal, drafts: directDrafts });
-        disposeExperiments = mountExperiments(ctx, paneGrid, { planId: id, signal });
+        disposeDirect = mountDirectPractice(ctx, paneGrid, { planId: id, signal, drafts: directDrafts, dictation });
+        disposeExperiments = mountExperiments(ctx, paneGrid, { planId: id, signal, dictation });
       }
+      restoreFocus(body, focus, form.querySelector<HTMLElement>("textarea, input, select, button"));
     }
 
     void loadList(0, initialPlanId);
     return () => {
       disposed = true;
+      detachKeyboard();
+      dictation.dispose();
       disposeDirect?.();
       disposeExperiments?.();
       for (const root of planRoots.splice(0)) root.remove();
