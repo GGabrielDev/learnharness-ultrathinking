@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import {
-  attachKeyboardTraversal, captureFocus, focusFirstKeyboard, keyboardFocusableElements, restoreFocus,
+  attachKeyboardTraversal, captureFocus, focusFirstKeyboard, focusStillOwned, keyboardFocusableElements, restoreFocus, restoreFocusIfOwned,
 } from "../src/keyboard.ts";
 
 function keyEvent(Event: new (type: string, init?: { bubbles?: boolean; cancelable?: boolean }) => Event, key: string, extra: Record<string, unknown> = {}) {
@@ -200,6 +200,33 @@ test("focus restoration uses a surviving element, then a matching key and fallba
   assert.equal(focusFirstKeyboard(root), fallback);
   assert.equal(focused.length, before + 1);
   assert.equal(captureFocus(root).element !== undefined, true);
+});
+
+test("ownership-aware restoration respects outside focus and only reclaims neutral body focus", () => {
+  const { document, root, $ } = setup(`
+    <button id="a">A</button>
+    <button id="b">B</button>
+    <button id="keyed" data-ultrathinking-focus-key="legacy">K</button>
+  `);
+  const focused: string[] = [];
+  for (const node of root.querySelectorAll("button")) (node as HTMLElement).focus = () => { focused.push(node.id); };
+  let active: HTMLElement | null = $("#a");
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => active });
+  const snapshot = captureFocus(root);
+  assert.equal(snapshot.element, $("#a"));
+  const external = document.createElement("button") as unknown as HTMLElement;
+  external.id = "external";
+  active = external;
+  assert.equal(focusStillOwned(root, snapshot), false);
+  assert.equal(restoreFocusIfOwned(root, snapshot, $("#b")), false);
+  assert.deepEqual(focused, []);
+  active = document.body as unknown as HTMLElement;
+  assert.equal(focusStillOwned(root, snapshot), true);
+  assert.equal(restoreFocusIfOwned(root, snapshot, $("#b")), true);
+  assert.deepEqual(focused, ["a"]);
+  active = $("#b");
+  assert.equal(focusStillOwned(root, snapshot), false, "focus moved to a different in-view control is respected");
+  assert.equal(restoreFocus(root, { element: null, key: "explicit:legacy" }), false, "legacy explicit focus-key attribute is not consulted");
 });
 
 test("computed-style hidden controls are skipped by traversal and refused by focus restoration", () => {

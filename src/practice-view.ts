@@ -4,8 +4,9 @@ import { attemptPanel } from "./attempt-view.ts";
 import { BROWSER_VIEW } from "./browser.ts";
 import { createDirectDrafts, mountDirectPractice } from "./direct-practice-view.ts";
 import { mountExperiments } from "./experiment-view.ts";
-import { afterDictation, appendDictatedText, createFieldDictation, type FieldDictation } from "./field-dictation.ts";
-import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
+import { afterDictation, createFieldDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
+import { attachKeyboardTraversal, captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
+import { appendDictatedText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import { ATTEMPT_STATES, FEEDBACK_SOURCES, PLAN_LIMITS, PLAN_METHODS, PLAN_PAGE_SIZE, PRACTICE_OPERATION, planStatusText, readPlanFields } from "./practice.ts";
 import type { PlanFields, PlanRequest, PlanResult, PracticePlan } from "./practice.ts";
@@ -203,12 +204,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       button(document, "Browse Learning Paths", () => { if (live()) ctx.app.openView(BROWSER_VIEW); }),
       button(document, "Reload plans", () => { if (live()) void loadList(0); }),
     );
-    if (dictation.available) {
-      const dictateHost = element(document, "span");
-      dictateHost.className = "ultrathinking-dictation";
-      toolbar.append(dictateHost);
-      dictation.mount(dictateHost);
-    }
+    mountDictationHost(dictation, toolbar);
 
     function clearPlanPanels(): void {
       disposeDirect?.();
@@ -241,12 +237,12 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       if (!result || !live()) return;
       if (result.status !== "list") {
         status.textContent = planStatusText[result.status === "plan" ? "unavailable" : result.status];
-        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
+        restoreFocusIfOwned(body, focus, toolbar.querySelector<HTMLElement>("button"));
         return;
       }
       status.textContent = result.total === 0 ? "No plans yet. Choose a unit under Browse Learning Paths to make one." : "";
       if (result.total === 0) {
-        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
+        restoreFocusIfOwned(body, focus, toolbar.querySelector<HTMLElement>("button"));
         if (selectPlanId && live()) await loadPlan(selectPlanId);
         return;
       }
@@ -275,7 +271,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
         pager.append(older, newer, element(document, "span", `Page ${offset / PLAN_PAGE_SIZE + 1} · ${result.total} total`));
         list.append(pager);
       }
-      restoreFocus(body, focus, firstRow ?? toolbar.querySelector<HTMLElement>("button"));
+      restoreFocusIfOwned(body, focus, firstRow ?? toolbar.querySelector<HTMLElement>("button"));
       if (selectPlanId && live() && list.contains(items)) await loadPlan(selectPlanId);
     }
 
@@ -286,7 +282,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
       if (!result || !live()) return;
       if (result.status !== "plan") {
         status.textContent = planStatusText[result.status === "list" ? "unavailable" : result.status];
-        restoreFocus(body, focus, toolbar.querySelector<HTMLElement>("button"));
+        restoreFocusIfOwned(body, focus, toolbar.querySelector<HTMLElement>("button"));
         return;
       }
       status.textContent = "Practice plan loaded.";
@@ -326,7 +322,7 @@ export function mountPracticePlans(ctx: PluginFrontendContext, handoff?: PlanHan
         disposeDirect = mountDirectPractice(ctx, paneGrid, { planId: id, signal, drafts: directDrafts, dictation });
         disposeExperiments = mountExperiments(ctx, paneGrid, { planId: id, signal, dictation });
       }
-      restoreFocus(body, focus, form.querySelector<HTMLElement>("textarea, input, select, button"));
+      restoreFocusIfOwned(body, focus, form.querySelector<HTMLElement>("textarea, input, select, button"));
     }
 
     void loadList(0, initialPlanId);

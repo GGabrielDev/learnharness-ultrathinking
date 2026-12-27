@@ -1,8 +1,10 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ARTIFACT_LIMITS, ARTIFACT_OPERATION, artifactStatusText, CRITIQUE_RUBRIC, MANUAL_SOURCES, PROVENANCE_LABELS, readArtifactRequest } from "./artifacts.ts";
 import type { ArtifactKey, ArtifactRequest, ArtifactResult } from "./artifacts.ts";
-import { afterDictation, appendDictatedText, type FieldDictation } from "./field-dictation.ts";
+import { afterDictation, type FieldDictation } from "./field-dictation.ts";
+import { hasOutsideFocus } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
+import { appendDictatedText } from "./text.ts";
 import type { PracticePlan } from "./practice.ts";
 
 const savedMessages: Partial<Record<ArtifactRequest["kind"], string>> = {
@@ -67,17 +69,17 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     });
     parent.append(node);
   }
-  function outputHeading(text: string): void {
+  function outputHeading(text: string, focusAllowed = true): void {
     const title = el("h4", text);
     title.tabIndex = -1;
     detailsBody.replaceChildren(title);
-    title.focus();
+    if (focusAllowed) title.focus();
   }
-  function controlHeading(text: string): void {
+  function controlHeading(text: string, focusAllowed = true): void {
     const title = el("h4", text);
     title.tabIndex = -1;
     formHost.prepend(title);
-    title.focus();
+    if (focusAllowed) title.focus();
   }
 
   let busy = false;
@@ -100,6 +102,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
   controls.append(actions, status, listHost, formHost);
 
   function compose(): void {
+    const focusAllowed = !hasOutsideFocus(panel);
     listHost.replaceChildren();
     formHost.replaceChildren();
     detailsBody.replaceChildren(el("p", "Your submitted artifact, learner-reported evidence, and recorded feedback will appear here after you save it."));
@@ -112,7 +115,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         void send({ kind: "submit", planId: plan.id, revision: plan.revision, title: title.value, text: text.value, evidence: evidence.value }, "Saving artifact and evidence…");
       };
     });
-    controlHeading("New text artifact");
+    controlHeading("New text artifact", focusAllowed);
   }
 
   async function send(input: ArtifactRequest, waiting: string, modelTarget?: HTMLElement): Promise<void> {
@@ -124,9 +127,11 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     for (const field of disabledFieldsets) field.disabled = true;
     status.textContent = waiting;
     let focusTarget: HTMLElement | undefined;
+    let focusAllowed = false;
     try {
       const result = await ctx.call<ArtifactResult>(ARTIFACT_OPERATION, request);
       if (!options.live()) return;
+      focusAllowed = !hasOutsideFocus(panel);
       if (result.status === "model" && modelTarget && request.kind === "model") {
         const { model } = result;
         const run = button(`Request AI critique with ${model.provider} / ${model.id}`, () => {
@@ -136,10 +141,10 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
         focusTarget = run;
         status.textContent = "Configured model found. Request critique to send the saved artifact text.";
       } else if (result.status === "list") {
-        renderList(request.planId, result.entries);
+        renderList(request.planId, result.entries, focusAllowed);
         status.textContent = "";
       } else if (result.status === "artifact") {
-        renderArtifact(result);
+        renderArtifact(result, focusAllowed);
         status.textContent = savedMessages[request.kind] ?? "Artifact loaded.";
       } else {
         if (result.status === "model_unavailable" && request.kind === "critique" && modelTarget) {
@@ -153,12 +158,12 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
       busy = false;
       if (options.live()) {
         for (const field of disabledFieldsets) field.disabled = false;
-        focusTarget?.focus();
+        if (focusAllowed) focusTarget?.focus();
       }
     }
   }
 
-  function renderList(planId: string, entries: Extract<ArtifactResult, { status: "list" }>["entries"]): void {
+  function renderList(planId: string, entries: Extract<ArtifactResult, { status: "list" }>["entries"], focusAllowed: boolean): void {
     listHost.replaceChildren();
     formHost.replaceChildren();
     const heading = el("h4", "Saved artifacts");
@@ -167,7 +172,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     detailsBody.replaceChildren();
     if (!entries.length) {
       detailsBody.append(el("p", "No saved artifacts yet."));
-      heading.focus();
+      if (focusAllowed) heading.focus();
       return;
     }
     const list = el("ul");
@@ -183,7 +188,7 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     }
     listHost.append(list);
     detailsBody.append(el("p", "Choose a saved artifact in the interactive pane to read its content and feedback."));
-    heading.focus();
+    if (focusAllowed) heading.focus();
   }
 
   function renderModelCheck(target: HTMLElement, { planId, id }: ArtifactKey): HTMLButtonElement {
@@ -192,11 +197,11 @@ export function artifactPanel(ctx: PluginFrontendContext, document: Document,
     return check;
   }
 
-  function renderArtifact({ artifact, feedback }: Extract<ArtifactResult, { status: "artifact" }>): void {
+  function renderArtifact({ artifact, feedback }: Extract<ArtifactResult, { status: "artifact" }>, focusAllowed: boolean): void {
     const { planId, id } = artifact;
     listHost.replaceChildren();
     formHost.replaceChildren();
-    outputHeading(artifact.title);
+    outputHeading(artifact.title, focusAllowed);
     const work = el("pre", artifact.text);
     work.className = "ultrathinking-artifact-text";
     detailsBody.append(work, el("h4", "Learner-reported evidence (not independently verified)"), el("p", artifact.evidence), el("h4", "Feedback"));

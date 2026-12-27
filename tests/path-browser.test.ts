@@ -320,3 +320,44 @@ test("create-plan form focuses its first field for a focused trigger and preserv
     assert.equal(activeElement, external);
   } finally { view.unmount(); }
 });
+
+test("async path list replacement does not reclaim focus moved outside the view", async () => {
+  let resolveNext!: (result: BrowserResult) => void;
+  const next = new Promise<BrowserResult>((resolve) => { resolveNext = resolve; });
+  const many = Array.from({ length: PAGE_SIZE + 1 }, (_, index) => ({ id: `path-${index}`, title: `path-${index}` }));
+  const view = setup(async (input) => {
+    if (input.kind === "paths" && input.offset === 0) return { status: "list", page: { items: many, total: many.length } };
+    if (input.kind === "paths" && input.offset === PAGE_SIZE) return next;
+    return normal(input);
+  });
+  await tick();
+  const document = view.container.ownerDocument;
+  let activeElement: HTMLElement | null = null;
+  Object.defineProperty(document, "activeElement", { configurable: true, get: () => activeElement });
+  const focusCalls: string[] = [];
+  const originalCreate = document.createElement.bind(document);
+  document.createElement = ((tag: string, options?: ElementCreationOptions) => {
+    const node = originalCreate(tag, options);
+    if (typeof node.focus === "function") {
+      const focus = node.focus.bind(node);
+      node.focus = (...args: unknown[]) => {
+        focusCalls.push(tag);
+        (focus as (...values: unknown[]) => void)(...args);
+      };
+    }
+    return node;
+  }) as typeof document.createElement;
+  const nextButton = [...view.container.querySelectorAll("button")].find((button) => button.textContent === "Next learning path page");
+  assert.ok(nextButton);
+  activeElement = nextButton as unknown as HTMLElement;
+  nextButton.click();
+  const external = document.createElement("button") as unknown as HTMLElement;
+  external.textContent = "External control";
+  view.container.append(external as unknown as Node);
+  activeElement = external;
+  resolveNext({ status: "list", page: { items: many, total: many.length } });
+  await tick(); await tick();
+  assert.equal(activeElement, external, "late path list does not steal outside focus");
+  assert.equal(focusCalls.includes("select"), false, "replacement select is not focused after focus moved outside");
+  view.unmount();
+});

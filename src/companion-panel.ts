@@ -4,9 +4,10 @@ import type {
   PluginWidgetHandle,
 } from "learnharness-plugin-api";
 import { createCaptureDrafts, type CaptureDraft, type CaptureDrafts } from "./capture-drafts.ts";
-import { appendDictatedText, clipText, createFieldDictation, finishDictation, type FieldDictation } from "./field-dictation.ts";
+import { createFieldDictation, finishDictation, mountDictationHost, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi } from "./host-ui.ts";
-import { attachKeyboardTraversal, captureFocus, restoreFocus } from "./keyboard.ts";
+import { attachKeyboardTraversal, captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
+import { appendDictatedText, clipText } from "./text.ts";
 import { createDirectDrafts, mountDirectPractice, type DirectDrafts } from "./direct-practice-view.ts";
 import { EXCERPT_INTENTS, EXCERPT_INTENT_LABELS, EXCERPT_LIMITS, EXCERPT_OPERATION, excerptStatusText, isExcerptToken } from "./excerpts.ts";
 import type { ExcerptRecord, ExcerptRequest, ExcerptResult } from "./excerpts.ts";
@@ -194,12 +195,11 @@ function mountCompanionPanel(
   excerptsHost.setAttribute("aria-label", "Saved tutor excerpts");
   root.append(status, planHost, directHost, captureHost, excerptsHost);
   dictation = createFieldDictation(ctx, { root, signal });
-  if (dictation.available) {
-    const dictateHost = el("div");
-    dictateHost.className = "ultrathinking-panel-dictation ultrathinking-dictation";
-    root.insertBefore(dictateHost, status);
-    dictation.mount(dictateHost);
-  }
+  mountDictationHost(dictation, root, {
+    tagName: "div",
+    className: "ultrathinking-panel-dictation ultrathinking-dictation",
+    before: status,
+  });
 
   let resolution: SessionPlansResult | null = null;
   let excerptsResult: ExcerptResult | null = null;
@@ -597,7 +597,7 @@ function mountCompanionPanel(
     captureHost.append(el("h3", "Selected tutor text"));
     captureHost.append(el("p", "Select tutor text in the transcript and choose Save tutor excerpt to capture it. Captures are explicit; no transcript is stored automatically."));
     for (const draft of draftList) captureHost.append(buildCaptureForm(draft));
-    restoreFocus(captureHost, focus);
+    restoreFocusIfOwned(captureHost, focus);
   }
 
   function renderExcerpts(): void {
@@ -730,7 +730,7 @@ function mountCompanionPanel(
       renderPlan();
       renderCapture();
       renderExcerpts();
-      restoreFocus(root, focus);
+      restoreFocusIfOwned(root, focus);
     } catch {
       if (!live() || current !== generation) return;
       loadFailed = true;
@@ -739,7 +739,7 @@ function mountCompanionPanel(
       renderPlan();
       renderCapture();
       renderExcerpts();
-      restoreFocus(root, focus);
+      restoreFocusIfOwned(root, focus);
     }
   }
 

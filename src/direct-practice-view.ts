@@ -1,7 +1,8 @@
 import type { PluginFrontendContext, PluginWidgetHandle, PluginDisclosureProps } from "learnharness-plugin-api";
-import { appendDictatedText, clipText, type FieldDictation } from "./field-dictation.ts";
+import type { FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
-import { captureFocus, restoreFocus } from "./keyboard.ts";
+import { captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
+import { appendDictatedText, clipText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   DIRECT_OPERATION, DIRECT_TASKS, DIRECT_LIMITS, EXTERNAL_SOURCES, directStatusText, newTask, readDirectRequest,
@@ -215,7 +216,7 @@ export function mountDirectPractice(
     function buildForm(): void {
       const focus = captureFocus(formHost);
       formScope.dispose(); formScope = createHostUi(ctx.ui, childSignal); formHost.replaceChildren();
-      if (!draft || !plan || !saved) { restoreFocus(root, focus); return; }
+      if (!draft || !plan || !saved) { restoreFocusIfOwned(root, focus); return; }
       const value = draft;
       const taskHost = el("div"); formHost.append(el("h4", "External-practice checklist"), taskHost);
       let select = formScope.select(taskHost, {
@@ -302,7 +303,7 @@ export function mountDirectPractice(
         submitButton.update({ disabled: !request("submit") });
       };
       refresh();
-      restoreFocus(root, focus);
+      restoreFocusIfOwned(root, focus);
     }
     function buildHistory(): void {
       historyScope.dispose(); historyScope = createHostUi(ctx.ui, childSignal); history.replaceChildren();

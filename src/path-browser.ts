@@ -2,8 +2,8 @@ import type { PluginFrontendContext, PluginView } from "learnharness-plugin-api"
 import { BROWSER_OPERATION, DIAGNOSTICS_VIEW, PAGE_SIZE } from "./browser.ts";
 import type { BrowserChoice, BrowserNode, BrowserRequest, BrowserResult, Preview } from "./browser.ts";
 import { storeStatusText } from "./diagnostics.ts";
-import { createFieldDictation } from "./field-dictation.ts";
-import { attachKeyboardTraversal, captureFocus, focusFirstKeyboard, restoreFocus } from "./keyboard.ts";
+import { createFieldDictation, mountDictationHost } from "./field-dictation.ts";
+import { attachKeyboardTraversal, captureFocus, focusFirstKeyboard, focusStillOwned, restoreFocusIfOwned, type FocusSnapshot } from "./keyboard.ts";
 import { createSplitPane } from "./layout.ts";
 import { PRACTICE_OPERATION, PRACTICE_VIEW } from "./practice.ts";
 import type { PlanResult, PlanUnit } from "./practice.ts";
@@ -74,12 +74,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       button("Check connection", () => ctx.app.openView(DIAGNOSTICS_VIEW)),
       button("Saved practice plans", () => ctx.app.openView(PRACTICE_VIEW)),
     );
-    if (dictation.available) {
-      const dictateHost = element("span");
-      dictateHost.className = "ultrathinking-dictation";
-      toolbar.append(dictateHost);
-      dictation.mount(dictateHost);
-    }
+    mountDictationHost(dictation, toolbar);
     const status = element("p");
     status.setAttribute("role", "status");
     const paths = element("div");
@@ -116,11 +111,15 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       }
     }
 
-    let focusLost = false;
+    let pendingFocus: FocusSnapshot | null = null;
 
     function picker(options: BrowserListOptions, page: Preview<BrowserChoice>): void {
       const { host, name, offset, load, select } = options;
-      const restore = focusLost || host.contains(document.activeElement);
+      const active = document.activeElement as HTMLElement | null;
+      const activeInHost = !!active && host.contains(active);
+      const pending = pendingFocus;
+      pendingFocus = null;
+      const snapshot = pending ?? (activeInHost ? captureFocus(body) : null);
       const caption = element("label", `${name} `);
       const field = element("select");
       const placeholder = element("option", `Choose a ${name.toLowerCase()}`);
@@ -138,8 +137,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       });
       caption.append(field);
       host.replaceChildren(caption);
-      if (restore) {
-        focusLost = false;
+      if (snapshot && focusStillOwned(body, snapshot)) {
         if (!field.disabled) field.focus();
         else focusFirstKeyboard(body);
       }
@@ -161,7 +159,9 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
       return request(input, (result) => {
         if (result.status !== "list") {
           explain(result);
-          if (focusLost) { focusLost = false; focusFirstKeyboard(body); }
+          const snapshot = pendingFocus;
+          pendingFocus = null;
+          if (snapshot && focusStillOwned(body, snapshot)) focusFirstKeyboard(body);
           return;
         }
         picker(options, result.page);
@@ -172,7 +172,8 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
     }
 
     function clear(...areas: HTMLElement[]): void {
-      if (areas.some((area) => area.contains(document.activeElement))) focusLost = true;
+      const active = document.activeElement;
+      if (active && areas.some((area) => area.contains(active))) pendingFocus = captureFocus(body);
       ++revision;
       status.textContent = "";
       for (const area of areas) area.replaceChildren();
@@ -316,7 +317,7 @@ export function mountPathBrowser(ctx: PluginFrontendContext): PluginView["mount"
           || (focus.element !== null && createPlanHost.contains(focus.element))
           || (focus.element === null && (!active || active === document.body || active === document.documentElement));
         if (triggerOwnsFocus) form.querySelector<HTMLElement>("textarea")?.focus();
-        else restoreFocus(body, focus);
+        else restoreFocusIfOwned(body, focus);
       });
       createPlanHost.append(create);
     }

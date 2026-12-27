@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import type { PluginFrontendContext } from "learnharness-plugin-api";
-import { appendDictatedText, clipText, createFieldDictation } from "../src/field-dictation.ts";
+import { appendDictatedText, clipText, createFieldDictation, mountDictationHost } from "../src/field-dictation.ts";
 import { createHostUiDouble } from "./host-double.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -133,4 +133,29 @@ test("dispose cancels the mounted control, signal abort disposes it, and missing
     assert.equal(fallbackHost.childNodes.length, 0);
     unsupported.dispose();
   });
+});
+
+test("shared dictation host helper mounts one classed control with optional placement", () => {
+  const { document } = parseHTML("<main><div id='toolbar'><button id='before'>B</button></div></main>");
+  const root = document.querySelector("main")! as unknown as HTMLElement;
+  const host = createHostUiDouble(document as unknown as Document);
+  const ctx = { ui: host.ui } as unknown as PluginFrontendContext;
+  const dictation = createFieldDictation(ctx, { root, signal: new AbortController().signal });
+  const toolbar = document.querySelector("#toolbar") as unknown as HTMLElement;
+  const before = document.querySelector("#before") as unknown as HTMLElement;
+  const mounted = mountDictationHost(dictation, toolbar, {
+    tagName: "div",
+    className: "custom-dictation",
+    before,
+  });
+  assert.ok(mounted);
+  assert.equal(mounted.tagName, "DIV");
+  assert.equal(mounted.className, "custom-dictation");
+  assert.equal(toolbar.firstElementChild, mounted);
+  assert.equal(host.calls.filter((entry) => entry.method === "mountDictation").length, 1);
+
+  const unsupported = createFieldDictation({ ui: {} } as unknown as PluginFrontendContext, { root, signal: new AbortController().signal });
+  assert.equal(mountDictationHost(unsupported, toolbar), null);
+  dictation.dispose();
+  unsupported.dispose();
 });

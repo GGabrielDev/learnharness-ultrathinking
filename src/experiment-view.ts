@@ -2,9 +2,10 @@ import type {
   PluginButtonProps, PluginConfidencePickerProps, PluginDisclosureProps, PluginFocusableWidgetHandle,
   PluginFrontendContext, PluginInputProps, PluginSelectProps, PluginTextareaProps, PluginWidgetHandle,
 } from "learnharness-plugin-api";
-import { appendDictatedText, clipText, finishDictation, type FieldDictation } from "./field-dictation.ts";
+import { finishDictation, type FieldDictation } from "./field-dictation.ts";
 import { createHostUi, type HostUiScope } from "./host-ui.ts";
-import { captureFocus, restoreFocus } from "./keyboard.ts";
+import { captureFocus, restoreFocusIfOwned } from "./keyboard.ts";
+import { appendDictatedText, clipText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import {
   CONFIDENCE_STOPS, EMPTY_EXPERIMENT_FILTERS, EXPERIMENT_LIMITS, EXPERIMENT_METHOD_LABELS, EXPERIMENT_OPERATION,
@@ -765,13 +766,13 @@ export function mountExperiments(
     detailBody.append(el("h5", "Selected experiment"));
     if (!selectedExperimentId) {
       detailBody.append(el("p", listState ? "Create an experiment or select a saved one above." : "Open experiments to see attempts."));
-      restoreFocus(root, focus);
+      restoreFocusIfOwned(root, focus);
       return;
     }
-    if (detailLoading) { detailBody.append(el("p", "Loading experiment…")); restoreFocus(root, focus); return; }
-    if (detailFailure) { detailBody.append(el("p", experimentStatusText[detailFailure])); restoreFocus(root, focus); return; }
+    if (detailLoading) { detailBody.append(el("p", "Loading experiment…")); restoreFocusIfOwned(root, focus); return; }
+    if (detailFailure) { detailBody.append(el("p", experimentStatusText[detailFailure])); restoreFocusIfOwned(root, focus); return; }
     const experiment = selectedExperiment;
-    if (!experiment) { restoreFocus(root, focus); return; }
+    if (!experiment) { restoreFocusIfOwned(root, focus); return; }
     if (startExperimentId !== experiment.id || !startState) resetStartState();
     const summary = summarizeExperiment(experiment);
     detailBody.append(
@@ -797,7 +798,7 @@ export function mountExperiments(
     historyDetails.append(el("h5", `Attempt history (${completed.length} completed)`));
     if (!completed.length) historyDetails.append(el("p", "No completed attempts yet."));
     for (const attempt of completed) buildAttemptDetail(historyControls, historyDetails, attempt);
-    restoreFocus(root, focus);
+    restoreFocusIfOwned(root, focus);
   }
 
   function buildStartForm(experiment: Experiment): void {

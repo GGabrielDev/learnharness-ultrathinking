@@ -208,8 +208,6 @@ export function attachKeyboardTraversal(
 }
 
 function focusKey(element: HTMLElement): string | null {
-  const explicit = attribute(element, "data-ultrathinking-focus-key");
-  if (explicit) return `explicit:${explicit}`;
   const label = attribute(element, "aria-label");
   if (label) return `label:${label}`;
   const id = attribute(element, "id");
@@ -234,6 +232,34 @@ function canRestore(node: HTMLElement, root: HTMLElement): boolean {
   return !hasHiddenAncestor(node, root);
 }
 
+/** True when focus currently belongs somewhere outside this view. Body,
+ * documentElement and null are neutral (the view may reclaim them after its
+ * focused control was removed). */
+export function hasOutsideFocus(root: HTMLElement): boolean {
+  const document = root.ownerDocument;
+  const active = document.activeElement as HTMLElement | null;
+  return !!active && active !== document.body && active !== document.documentElement && active !== root && !root.contains(active);
+}
+
+/** Report whether the captured focus still belongs to this view at restore
+ * time. Focus that moved to another explicit control/panel is respected; a
+ * focused control removed from this view (leaving neutral body focus) is
+ * reclaimable when the snapshot had focus. */
+export function focusStillOwned(root: HTMLElement, snapshot: FocusSnapshot): boolean {
+  if (!snapshot.element && !snapshot.key) return false;
+  const document = root.ownerDocument;
+  const active = document.activeElement as HTMLElement | null;
+  const neutral = !active || active === document.body || active === document.documentElement;
+  if (neutral) return snapshot.element !== null;
+  const activeInside = active === root || root.contains(active);
+  if (activeInside) {
+    if (snapshot.element && (active === snapshot.element || snapshot.element.contains(active))) return true;
+    if (snapshot.key && focusKey(active) === snapshot.key) return true;
+    return false;
+  }
+  return false;
+}
+
 /** Restore captured focus when the original element survived; otherwise use
  * the same stable key, then the optional fallback. Never steals focus when
  * the view did not own it. */
@@ -244,7 +270,7 @@ export function restoreFocus(root: HTMLElement, snapshot: FocusSnapshot, fallbac
     return true;
   }
   if (snapshot.key) {
-    const candidates = [...root.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR), ...root.querySelectorAll<HTMLElement>("[data-ultrathinking-focus-key]")];
+    const candidates = [...root.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR)];
     for (const candidate of candidates) {
       if (focusKey(candidate) === snapshot.key && canRestore(candidate, root)) {
         candidate.focus({ preventScroll: true });
@@ -257,6 +283,17 @@ export function restoreFocus(root: HTMLElement, snapshot: FocusSnapshot, fallbac
     return true;
   }
   return false;
+}
+
+/** Restore only when the view still owns focus (or focus was lost to its
+ * neutral document body after a focused control was removed). */
+export function restoreFocusIfOwned(
+  root: HTMLElement,
+  snapshot: FocusSnapshot,
+  fallback?: HTMLElement | null,
+): boolean {
+  if (!focusStillOwned(root, snapshot)) return false;
+  return restoreFocus(root, snapshot, fallback);
 }
 
 /** Focus the first available control in root, if any. */

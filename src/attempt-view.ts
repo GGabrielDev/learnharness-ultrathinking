@@ -1,8 +1,9 @@
 import type { PluginFrontendContext } from "learnharness-plugin-api";
 import { ATTEMPT_LIMITS, ATTEMPT_OPERATION, PRACTICE_FORMATS, attemptStatusText } from "./attempt.ts";
 import type { AttemptRequest, AttemptResult, PracticeAttempt, PracticeFormat } from "./attempt.ts";
-import { afterDictation, appendDictatedText, type FieldDictation } from "./field-dictation.ts";
-import { captureFocus, restoreFocus } from "./keyboard.ts";
+import { afterDictation, type FieldDictation } from "./field-dictation.ts";
+import { captureFocus, focusStillOwned, restoreFocus } from "./keyboard.ts";
+import { appendDictatedText } from "./text.ts";
 import { createSplitPane } from "./layout.ts";
 import type { PracticePlan } from "./practice.ts";
 
@@ -158,11 +159,7 @@ export function attemptPanel(ctx: PluginFrontendContext, document: Document,
         historyHost.replaceChildren();
         const heading = renderAttemptDetails(result.attempt);
         const firstAnswer = result.attempt.state === "pending" ? renderAttemptForm(result.attempt) : null;
-        const active = document.activeElement as HTMLElement | null;
-        const activeInPanel = !!active && panel.contains(active);
-        const activeOutside = !!active && active !== document.body && active !== document.documentElement && !panel.contains(active);
-        const ownsFocus = activeInPanel || (focus.element !== null && !activeOutside);
-        if (ownsFocus) {
+        if (focusStillOwned(panel, focus)) {
           if (firstAnswer) firstAnswer.focus();
           else restoreFocus(panel, focus, heading);
         }
